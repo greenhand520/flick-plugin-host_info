@@ -11,8 +11,9 @@ use flick_ui::render::col;
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 
+use crate::ip::{display_address, ip_only, IpReport, NetInterface};
 use crate::report::SystemReport;
-use crate::{PLUGIN_ID, SURFACE_ID};
+use crate::{IP_SURFACE_ID, PLUGIN_ID, SURFACE_ID};
 
 /// 由 RGBA 四元组构成的颜色别名。
 type Rgba8 = (u8, u8, u8, u8);
@@ -74,7 +75,9 @@ impl Palette {
 
 /// 创建一行文本。
 fn txt(s: impl Into<String>, size: f32, color: Rgba8) -> Label {
-    Label::new(s.into()).text_size(px(size)).text_color(col(color))
+    Label::new(s.into())
+        .text_size(px(size))
+        .text_color(col(color))
 }
 
 /// 标准卡片容器。
@@ -248,7 +251,7 @@ pub struct HostInfoView {
     report: SystemReport,
     /// 当前是否为暗色主题。
     dark: bool,
-    /// 是否已点击过「复制信息」按钮（用于切换按钮文案）。
+    /// 是否已点击过底部「复制信息」按钮（用于切换按钮文案）。
     copied: bool,
 }
 
@@ -392,39 +395,38 @@ impl Render for HostInfoView {
         hardware = hardware.child(div().h(px(0.0)));
 
         // 底部「复制信息」按钮：把全部信息以纯文本写入系统剪贴板。
-        let footer = div()
-            .flex()
-            .flex_row()
-            .justify_end()
-            .w_full()
-            .child(
-                div()
-                    .id("host-copy-btn")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .rounded(px(10.0))
-                    .bg(col(p.accent))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child(txt(
-                        if self.copied { "已复制 ✓" } else { "复制信息" },
-                        12.0,
-                        (255, 255, 255, 255),
-                    ))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            let text = clipboard_text(&this.report);
-                            cx.write_to_clipboard(ClipboardItem::new_string(text));
-                            this.copied = true;
-                            cx.notify();
-                        }),
-                    ),
-            );
+        let footer = div().flex().flex_row().justify_end().w_full().child(
+            div()
+                .id("host-copy-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(col(p.accent))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .child(txt(
+                    if self.copied {
+                        "已复制 ✓"
+                    } else {
+                        "复制信息"
+                    },
+                    12.0,
+                    (255, 255, 255, 255),
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _ev, _window, cx| {
+                        let text = clipboard_text(&this.report);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        this.copied = true;
+                        cx.notify();
+                    }),
+                ),
+        );
 
         div()
             .flex()
@@ -466,11 +468,360 @@ impl NativeSurfaceFactory for HostInfoFactory {
     }
 }
 
+/// 单行网络字段（左键名，右值）。
+fn net_line(p: &Palette, key: &str, value: String) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(10.0))
+        .w_full()
+        .child(div().flex_none().w(px(44.0)).child(txt(key, 10.0, p.muted)))
+        .child(div().flex_1().child(txt(value, 11.0, p.text)))
+        .into_any_element()
+}
+
+/// 单个网络接口区块：接口名 + 含义 + 驱动 + 状态，随后 IPv4 / IPv6 / MAC。
+fn iface_block(p: &Palette, i: &NetInterface) -> AnyElement {
+    let state_color = if i.state == "up" { p.success } else { p.muted };
+    let mut head = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .child(txt(i.name.clone(), 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+        .child(txt(i.kind.clone(), 11.0, p.accent));
+    if !i.driver.is_empty() {
+        head = head.child(txt(format!("· {}", i.driver), 11.0, p.muted));
+    }
+    head = head
+        .child(div().flex_1())
+        .child(txt(i.state.to_uppercase(), 11.0, state_color));
+
+    let ipv4 = if i.ipv4.is_empty() {
+        "未分配".to_string()
+    } else {
+        i.ipv4.join(", ")
+    };
+    let ipv6 = if i.ipv6.is_empty() {
+        "未分配".to_string()
+    } else {
+        i.ipv6.join(", ")
+    };
+    let mac = if i.mac.is_empty() {
+        "无".to_string()
+    } else {
+        i.mac.clone()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(3.0))
+        .w_full()
+        .pt(px(6.0))
+        .child(head)
+        .child(net_line(p, "IPv4", ipv4))
+        .child(net_line(p, "IPv6", ipv6))
+        .child(net_line(p, "MAC", mac))
+        .into_any_element()
+}
+
+/// 将 IP 信息拼装为纯文本，供「复制信息」按钮写入剪贴板。
+fn clipboard_text_ip(r: &IpReport) -> String {
+    let mut out = String::new();
+    out.push_str("[网络概览]\n");
+    out.push_str(&format!("内网 IPv4: {}\n", ip_only(&r.lan_ipv4)));
+    out.push_str(&format!("内网 IPv6: {}\n", r.lan_ipv6));
+    out.push_str(&format!("内网接口: {}\n", r.lan_interface));
+    out.push_str(&format!("公网 IP: {}\n", r.public_ip));
+    out.push_str(&format!(
+        "公网地址: {}\n",
+        display_address(&r.public_addr, &r.public_flag)
+    ));
+    out.push_str(&format!("公网运营商: {}\n", r.public_isp));
+    out.push_str(&format!("国外 IP: {}\n", r.foreign_ip));
+    out.push_str(&format!(
+        "国外地址: {}\n",
+        display_address(&r.foreign_addr, &r.foreign_flag)
+    ));
+    out.push_str(&format!("国外运营商: {}\n", r.foreign_isp));
+
+    out.push_str("\n[网络接口]\n");
+    for i in &r.interfaces {
+        out.push_str(&format!("{} · {} · {}\n", i.name, i.kind, i.state));
+        if !i.driver.is_empty() {
+            out.push_str(&format!("  驱动: {}\n", i.driver));
+        }
+        let ipv4 = if i.ipv4.is_empty() {
+            "未分配".to_string()
+        } else {
+            i.ipv4.join(", ")
+        };
+        let ipv6 = if i.ipv6.is_empty() {
+            "未分配".to_string()
+        } else {
+            i.ipv6.join(", ")
+        };
+        let mac = if i.mac.is_empty() {
+            "无".to_string()
+        } else {
+            i.mac.clone()
+        };
+        out.push_str(&format!("  IPv4: {ipv4}\n"));
+        out.push_str(&format!("  IPv6: {ipv6}\n"));
+        out.push_str(&format!("  MAC: {mac}\n"));
+    }
+    out
+}
+
+/// 第一层卡片顶部的 IP 行：左侧大号 IP，右侧「复制」小按钮。
+fn ip_card_head(
+    p: &Palette,
+    ip: String,
+    copy_value: String,
+    idx: u8,
+    copied: bool,
+    cx: &mut Context<IpView>,
+) -> AnyElement {
+    let shown = if ip.is_empty() {
+        "未获取".to_string()
+    } else {
+        ip
+    };
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .w_full()
+        .child(txt(shown, 19.0, p.text).font_weight(FontWeight::BOLD));
+    if !copy_value.is_empty() {
+        let copy = copy_value;
+        row = row.child(
+            div()
+                .id(format!("ip-copy-{idx}"))
+                .flex()
+                .flex_row()
+                .items_center()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .bg(col(p.track))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .child(txt(if copied { "已复制 ✓" } else { "复制" }, 10.0, p.muted))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.copied = false;
+                        this.copied_ip = Some(idx);
+                        cx.notify();
+                    }),
+                ),
+        );
+    }
+    row.into_any_element()
+}
+
+/// IP 信息原生视图。
+pub struct IpView {
+    /// 打开面板时采样一次的信息快照。
+    report: IpReport,
+    /// 当前是否为暗色主题。
+    dark: bool,
+    /// 是否已点击过底部「复制信息」按钮（用于切换按钮文案）。
+    copied: bool,
+    /// 最近一次复制的是哪个卡片 IP（0=内网，1=公网，2=国外）。
+    copied_ip: Option<u8>,
+}
+
+impl IpView {
+    /// 构造视图。
+    fn new(report: IpReport, dark: bool) -> Self {
+        Self {
+            report,
+            dark,
+            copied: false,
+            copied_ip: None,
+        }
+    }
+}
+
+impl Render for IpView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = if self.dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        let r = &self.report;
+
+        // 上层：内网 / 公网 / 国外三张卡片，IP 旁带复制按钮。
+        let lan_v4 = ip_only(&r.lan_ipv4);
+        let copied_ip = self.copied_ip;
+        let card_lan = card(&p)
+            .flex_1()
+            .child(txt("内网", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(ip_card_head(
+                &p,
+                lan_v4.clone(),
+                lan_v4.clone(),
+                0,
+                copied_ip == Some(0),
+                cx,
+            ))
+            .child(kv_row(&p, "IPv6", &r.lan_ipv6))
+            .child(kv_row(&p, "接口", &r.lan_interface));
+
+        let card_public = card(&p)
+            .flex_1()
+            .child(txt("公网", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(ip_card_head(
+                &p,
+                r.public_ip.clone(),
+                r.public_ip.clone(),
+                1,
+                copied_ip == Some(1),
+                cx,
+            ))
+            .child(kv_row(
+                &p,
+                "地址",
+                &display_address(&r.public_addr, &r.public_flag),
+            ))
+            .child(kv_row(&p, "运营商", &r.public_isp));
+
+        let card_foreign = card(&p)
+            .flex_1()
+            .child(txt("国外", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(ip_card_head(
+                &p,
+                r.foreign_ip.clone(),
+                r.foreign_ip.clone(),
+                2,
+                copied_ip == Some(2),
+                cx,
+            ))
+            .child(kv_row(
+                &p,
+                "地址",
+                &display_address(&r.foreign_addr, &r.foreign_flag),
+            ))
+            .child(kv_row(&p, "运营商", &r.foreign_isp));
+
+        let layer1 = div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(12.0))
+            .w_full()
+            .child(card_lan)
+            .child(card_public)
+            .child(card_foreign);
+
+        // 下层：网络接口（仅 IPv4 / IPv6 / MAC，并解释接口含义）。
+        let mut iface_card = card(&p)
+            .w_full()
+            .child(txt("网络接口", 13.0, p.text).font_weight(FontWeight::SEMIBOLD));
+        if r.interfaces.is_empty() {
+            iface_card = iface_card.child(txt("未检测到网络接口", 12.0, p.muted));
+        } else {
+            for (idx, iface) in r.interfaces.iter().enumerate() {
+                if idx > 0 {
+                    iface_card = iface_card.child(div().h(px(1.0)).w_full().bg(col(p.border)));
+                }
+                iface_card = iface_card.child(iface_block(&p, iface));
+            }
+        }
+
+        // 底部「复制信息」按钮。
+        let footer = div().flex().flex_row().justify_end().w_full().child(
+            div()
+                .id("ip-copy-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(14.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(col(p.accent))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.9))
+                .child(txt(
+                    if self.copied {
+                        "已复制 ✓"
+                    } else {
+                        "复制信息"
+                    },
+                    12.0,
+                    (255, 255, 255, 255),
+                ))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _ev, _window, cx| {
+                        let text = clipboard_text_ip(&this.report);
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        this.copied = true;
+                        this.copied_ip = None;
+                        cx.notify();
+                    }),
+                ),
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .w_full()
+            .p(px(6.0))
+            .bg(col(p.bg))
+            .child(layer1)
+            .child(iface_card)
+            .child(footer)
+    }
+}
+
+/// IP 信息原生视图工厂。
+pub struct IpFactory;
+
+impl NativeSurfaceFactory for IpFactory {
+    fn create(&self, init: NativeSurfaceInit<'_>, cx: &mut App) -> NativeSurface {
+        let report = init
+            .params
+            .get("report")
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .map(|v| IpReport::from_json(&v))
+            .unwrap_or_else(IpReport::collect);
+
+        // 以宿主面板背景亮度推断初始主题。
+        let (r0, g0, b0, _) = init.style.panel_bg;
+        let lum = (0.299 * r0 as f32 + 0.587 * g0 as f32 + 0.114 * b0 as f32) / 255.0;
+        let dark = lum < 0.5;
+
+        let entity = cx.new(|_cx| IpView::new(report, dark));
+        NativeSurface {
+            view: entity.into(),
+            push_search: None,
+        }
+    }
+}
+
 /// 向宿主注册本插件的原生视图工厂。
 pub fn native_factories() -> Vec<(String, String, Arc<dyn NativeSurfaceFactory>)> {
-    vec![(
-        PLUGIN_ID.to_string(),
-        SURFACE_ID.to_string(),
-        Arc::new(HostInfoFactory),
-    )]
+    vec![
+        (
+            PLUGIN_ID.to_string(),
+            SURFACE_ID.to_string(),
+            Arc::new(HostInfoFactory),
+        ),
+        (
+            PLUGIN_ID.to_string(),
+            IP_SURFACE_ID.to_string(),
+            Arc::new(IpFactory),
+        ),
+    ]
 }

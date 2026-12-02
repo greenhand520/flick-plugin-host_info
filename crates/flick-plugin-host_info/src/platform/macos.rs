@@ -2,6 +2,7 @@
 //!
 //! 后续可通过 `system_profiler`、`sysctl`、`ioreg` 等只读命令补齐各字段。
 
+use crate::ip::IpReport;
 use crate::report::SystemReport;
 
 /// 采集 macOS 主机信息（当前仅填充平台标识，其余为默认值）。
@@ -11,4 +12,9 @@ pub(crate) fn collect() -> SystemReport {
         arch: std::env::consts::ARCH.to_string(),
         ..SystemReport::default()
     }
+}
+
+/// 采集 macOS 的 IP 信息（当前为占位，返回默认值）。
+pub(crate) fn collect_ip() -> IpReport {
+    IpReport::default()
 }

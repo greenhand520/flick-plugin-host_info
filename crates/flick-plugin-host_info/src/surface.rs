@@ -5,6 +5,7 @@
 
 use flick_domain::{SurfaceContent, SurfaceNode, SURFACE_SCHEMA_VERSION};
 
+use crate::ip::{display_address, ip_only, IpReport};
 use crate::report::SystemReport;
 
 /// 构造一个键值行节点。
@@ -120,5 +121,70 @@ pub fn fallback_surface(r: &SystemReport) -> SurfaceContent {
             section("软件信息", software),
             section("硬件信息", hardware),
         ],
+    }
+}
+
+/// 依据 IP 采集结果构造声明式回退 Surface（上层概览 + 下层接口列表）。
+pub fn fallback_surface_ip(r: &IpReport) -> SurfaceContent {
+    // 上层：网络概览
+    let overview = vec![
+        kv("内网 IPv4", ip_only(&r.lan_ipv4)),
+        kv("内网 IPv6", r.lan_ipv6.clone()),
+        kv("内网接口", r.lan_interface.clone()),
+        kv("公网 IP", r.public_ip.clone()),
+        kv("公网地址", display_address(&r.public_addr, &r.public_flag)),
+        kv("公网运营商", r.public_isp.clone()),
+        kv("国外 IP", r.foreign_ip.clone()),
+        kv(
+            "国外地址",
+            display_address(&r.foreign_addr, &r.foreign_flag),
+        ),
+        kv("国外运营商", r.foreign_isp.clone()),
+    ];
+
+    // 下层：每个接口只展示 IPv4 / IPv6 / MAC，并附带接口含义。
+    let mut ifaces: Vec<SurfaceNode> = Vec::new();
+    for i in &r.interfaces {
+        ifaces.push(kv(
+            format!("{} · {} · {}", i.name, i.kind, i.state),
+            i.driver.clone(),
+        ));
+        ifaces.push(kv(
+            "IPv4",
+            if i.ipv4.is_empty() {
+                "未分配".to_string()
+            } else {
+                i.ipv4.join(", ")
+            },
+        ));
+        ifaces.push(kv(
+            "IPv6",
+            if i.ipv6.is_empty() {
+                "未分配".to_string()
+            } else {
+                i.ipv6.join(", ")
+            },
+        ));
+        ifaces.push(kv(
+            "MAC",
+            if i.mac.is_empty() {
+                "无".to_string()
+            } else {
+                i.mac.clone()
+            },
+        ));
+        ifaces.push(SurfaceNode::Divider { id: None });
+    }
+    if ifaces.is_empty() {
+        ifaces.push(text("未检测到网络接口", true));
+    } else {
+        // 去掉最后一个多余分隔线。
+        ifaces.pop();
+    }
+
+    SurfaceContent {
+        schema_version: SURFACE_SCHEMA_VERSION,
+        title: Some("IP 信息".to_string()),
+        body: vec![section("网络概览", overview), section("网络接口", ifaces)],
     }
 }

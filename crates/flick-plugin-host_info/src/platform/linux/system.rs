@@ -130,7 +130,7 @@ fn hostname() -> String {
         .unwrap_or_default()
 }
 
-fn read_file(path: impl AsRef<Path>) -> Option<String> {
+pub(super) fn read_file(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_string())
 }
 
@@ -140,7 +140,7 @@ fn read_bytes(path: impl AsRef<Path>) -> Option<Vec<u8>> {
 }
 
 /// 运行只读命令，成功时返回去除首尾空白的标准输出。
-fn run(cmd: &str, args: &[&str]) -> Option<String> {
+pub(super) fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(cmd).args(args).output().ok()?;
     if !output.status.success() {
         return None;
@@ -1002,8 +1002,7 @@ fn format_dimm_slots(slots: &[DimmSlot]) -> Option<String> {
 
 /// 检查能否读取 DMI 表（否则 fork dmidecode 只会失败，白耗时间）。
 fn can_read_dmi_tables() -> bool {
-    fs::File::open("/sys/firmware/dmi/tables/DMI").is_ok()
-        || fs::File::open("/dev/mem").is_ok()
+    fs::File::open("/sys/firmware/dmi/tables/DMI").is_ok() || fs::File::open("/dev/mem").is_ok()
 }
 
 /// 内存硬件描述：优先无 root 的 udev 数据库，回退 dmidecode，最后用 meminfo 容量估算。
@@ -1277,8 +1276,7 @@ fn networks() -> Vec<String> {
         if let Some(text) = run("lspci", &[]) {
             for line in text.lines() {
                 let lower = line.to_lowercase();
-                if !(lower.contains("ethernet controller")
-                    || lower.contains("network controller"))
+                if !(lower.contains("ethernet controller") || lower.contains("network controller"))
                 {
                     continue;
                 }
@@ -1312,10 +1310,9 @@ fn udev_properties(syspath: &Path) -> HashMap<String, String> {
 }
 
 /// 读取网卡绑定的内核驱动名（来自 `device/driver` 符号链接）。
-fn driver_name(base: &Path) -> Option<String> {
+pub(super) fn driver_name(base: &Path) -> Option<String> {
     let link = fs::read_link(base.join("device").join("driver")).ok()?;
-    link.file_name()
-        .map(|s| s.to_string_lossy().to_string())
+    link.file_name().map(|s| s.to_string_lossy().to_string())
 }
 
 /// 从 EDID 字节中解析显示器型号名称（描述符 0xFC）。

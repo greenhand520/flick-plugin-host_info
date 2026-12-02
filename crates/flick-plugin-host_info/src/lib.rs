@@ -4,6 +4,7 @@
 //! 主机型号 / 系统信息 / 运行信息 → 软件信息 → 硬件信息，支持暗色 / 亮色主题切换。
 //! 同时提供声明式 Surface 回退内容（`surface.rs`），保证在任何宿主上都有结果。
 
+mod ip;
 mod native;
 mod platform;
 mod report;
@@ -19,6 +20,7 @@ use flick_domain::{
 };
 use flick_plugin::{ActionHandler, ActionSpec, Plugin};
 
+use crate::ip::IpReport;
 use crate::report::SystemReport;
 
 /// 插件 id。
@@ -29,6 +31,12 @@ pub const SURFACE_ID: &str = "info";
 
 /// 主机信息动作 id（必须带插件 id 前缀）。
 pub const HOST_INFO_ACTION_ID: &str = "flick.plugin.host_info.info";
+
+/// IP 信息界面 Surface id。
+pub const IP_SURFACE_ID: &str = "ip";
+
+/// IP 信息动作 id（必须带插件 id 前缀）。
+pub const IP_ACTION_ID: &str = "flick.plugin.host_info.ip";
 
 // 转出给生成代码使用的原生视图工厂注册函数。
 pub use native::native_factories;
@@ -74,6 +82,56 @@ pub fn host_info_descriptor() -> ActionDescriptor {
     descriptor
 }
 
+/// IP 信息动作处理器。
+pub struct IpHandler;
+
+#[async_trait::async_trait]
+impl ActionHandler for IpHandler {
+    async fn invoke(
+        &self,
+        request: ActionRequest,
+        _ctx: PluginContext,
+    ) -> Result<ActionOutcome, ActionError> {
+        // 本动作不接受任何输入。
+        if !matches!(request.input.kind, InputType::None) {
+            return Err(ActionError::InvalidInput {
+                // 错误信息使用英文，便于日志检索。
+                message: "ip action does not accept input".into(),
+            });
+        }
+        // 采集一次快照，序列化后经 Surface 参数交给原生视图。
+        let report = IpReport::collect();
+        let mut params = BTreeMap::new();
+        params.insert("report".to_string(), report.to_json().to_string());
+        let content = surface::fallback_surface_ip(&report);
+        Ok(ActionOutcome::open_surface_with_params(
+            IP_SURFACE_ID,
+            content,
+            params,
+        ))
+    }
+}
+
+/// IP 信息动作描述符。
+pub fn ip_descriptor() -> ActionDescriptor {
+    let mut descriptor = ActionDescriptor::new(
+        ActionId::from_static(IP_ACTION_ID),
+        "IP 信息",
+        vec![
+            "ip".into(),
+            "ipv4".into(),
+            "ipv6".into(),
+            "网络".into(),
+            "网卡".into(),
+            "地址".into(),
+        ],
+        ConcurrencyPolicy::Parallel,
+    );
+    descriptor.supported_inputs = vec![InputType::None];
+    descriptor.output_types = vec![OutputType::Surface];
+    descriptor
+}
+
 /// 插件本体。
 pub struct HostInfoPlugin;
 
@@ -93,18 +151,27 @@ impl Plugin for HostInfoPlugin {
                 "fastfetch".into(),
             ],
             profile: PluginProfile {
-                description: "以自绘原生界面展示主机软硬件信息，支持暗色 / 亮色主题切换。".into(),
+                description:
+                    "以自绘原生界面展示主机软硬件与网络 IP 信息，支持暗色 / 亮色主题切换。".into(),
                 ..Default::default()
             },
             permissions: vec![],
             plugin_dependencies: vec![],
             settings: vec![],
-            surfaces: vec![UiSurfaceDecl {
-                id: SURFACE_ID.into(),
-                title: "系统信息".into(),
-                kind: SurfaceKind::Panel,
-                default_placement: SurfacePlacement::BelowSearchBox,
-            }],
+            surfaces: vec![
+                UiSurfaceDecl {
+                    id: SURFACE_ID.into(),
+                    title: "系统信息".into(),
+                    kind: SurfaceKind::Panel,
+                    default_placement: SurfacePlacement::BelowSearchBox,
+                },
+                UiSurfaceDecl {
+                    id: IP_SURFACE_ID.into(),
+                    title: "IP 信息".into(),
+                    kind: SurfaceKind::Panel,
+                    default_placement: SurfacePlacement::BelowSearchBox,
+                },
+            ],
             supported_os: vec![OperatingSystem::Linux],
             supported_architectures: vec![],
             needs_search: false,
@@ -114,10 +181,16 @@ impl Plugin for HostInfoPlugin {
     }
 
     fn actions(&self) -> Vec<ActionSpec> {
-        vec![ActionSpec {
-            descriptor: host_info_descriptor(),
-            handler: Arc::new(HostInfoHandler),
-        }]
+        vec![
+            ActionSpec {
+                descriptor: host_info_descriptor(),
+                handler: Arc::new(HostInfoHandler),
+            },
+            ActionSpec {
+                descriptor: ip_descriptor(),
+                handler: Arc::new(IpHandler),
+            },
+        ]
     }
 }
 
@@ -129,10 +202,11 @@ mod tests {
     fn manifest_declares_namespaced_action_and_surface() {
         let manifest = HostInfoPlugin.manifest();
         assert_eq!(manifest.id, PLUGIN_ID);
-        assert_eq!(manifest.surfaces.len(), 1);
+        assert_eq!(manifest.surfaces.len(), 2);
         assert_eq!(manifest.surfaces[0].id, SURFACE_ID);
+        assert_eq!(manifest.surfaces[1].id, IP_SURFACE_ID);
         let actions = HostInfoPlugin.actions();
-        assert_eq!(actions.len(), 1);
+        assert_eq!(actions.len(), 2);
         assert!(actions[0]
             .descriptor
             .id
@@ -145,5 +219,18 @@ mod tests {
         let report = SystemReport::default();
         let content = surface::fallback_surface(&report);
         assert_eq!(content.body.len(), 3);
+    }
+
+    #[test]
+    fn ip_fallback_surface_has_two_layers() {
+        let report = IpReport::default();
+        let content = surface::fallback_surface_ip(&report);
+        assert_eq!(content.body.len(), 2);
+    }
+
+    #[test]
+    fn ip_action_id_is_namespaced() {
+        let d = ip_descriptor();
+        assert!(d.id.as_str().starts_with(&format!("{PLUGIN_ID}.")));
     }
 }

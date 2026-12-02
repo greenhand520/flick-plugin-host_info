@@ -11,6 +11,7 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+use crate::ip::IpReport;
 use crate::report::SystemReport;
 
 /// 采集当前平台的主机信息。
@@ -30,5 +31,25 @@ pub(crate) fn collect() -> SystemReport {
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         SystemReport::default()
+    }
+}
+
+/// 采集当前平台的 IP 信息。
+pub(crate) fn collect_ip() -> IpReport {
+    #[cfg(target_os = "linux")]
+    {
+        linux::collect_ip()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::collect_ip()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::collect_ip()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        IpReport::default()
     }
 }
