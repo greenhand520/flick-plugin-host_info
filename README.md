@@ -2,9 +2,7 @@
 
 Flick 的外部 Rust 插件，采集主机软硬件与网络信息，并用原生 GPUI 自绘界面展示。配色使用暗色 / 亮色两套语义 token，风格与 Flick 主面板一致。
 
-> 插件 id：`flick.plugin.host_info`  
-> Plugin 类型：`HostInfoPlugin`  
-> 原生界面：`native_factories()` 注册自绘 Surface 工厂
+> 插件 id：`flick.plugin.host_info`  Plugin 类型：`HostInfoPlugin`  
 
 ## 功能
 
@@ -43,31 +41,6 @@ Flick 的外部 Rust 插件，采集主机软硬件与网络信息，并用原�
 
 IP 动作需要联网查询公网 IP；其余动作均在本地完成。代码中不包含真实硬件示例数据。
 
-## 目录结构
-
-```text
-plugins/flick-plugin-host_info/
-├── Cargo.toml                              # 插件仓库 workspace
-├── README.md
-├── LICENSE
-└── crates/flick-plugin-host_info/
-    ├── Cargo.toml
-    └── src/
-        ├── lib.rs                          # Plugin / Action 定义与注册元数据
-        ├── report.rs                       # SystemReport 数据模型与 JSON
-        ├── ip.rs                           # IpReport 数据模型、接口分类与地址展示
-        ├── native.rs                       # GPUI 自绘视图、配色与 NativeSurfaceFactory
-        ├── surface.rs                      # 声明式 Surface 回退内容
-        └── platform/
-            ├── mod.rs                      # 按平台分派 collect() / collect_ip()
-            ├── linux/
-            │   ├── mod.rs
-            │   ├── system.rs               # Linux 主机软硬件采集
-            │   └── ip.rs                   # Linux 网络接口与公网 IP 采集
-            ├── macos.rs                    # macOS 预留实现
-            └── windows.rs                  # Windows 预留实现
-```
-
 ## 构建与测试
 
 插件依赖 Flick 主仓库的 `flick-plugin`、`flick-domain`、`flick-ui`（gpui feature）与 `gpui-kit`。开发阶段 `Cargo.toml` 使用相对路径依赖，插件需位于 Flick 的 `plugins/flick-plugin-host_info/` 下。
@@ -98,30 +71,16 @@ path = "plugins/flick-plugin-host_info"
 crate_dir = "crates/flick-plugin-host_info"
 plugins = ["HostInfoPlugin"]
 url = "https://github.com/greenhand520/flick-plugin-host_info.git"
-rev = "<commit>"
 enabled = true
 native = true
 ```
 
-然后在主仓库执行：
-
-```bash
-cargo xtask plugins sync
-```
-
-`sync` 会生成 `plugin-bridges/flick-plugin-bridge-flick-plugin-host_info/` 并更新 `plugin-bridges/flick-plugin-register`，把本插件的动作与原生 Surface 工厂接入 Flick。
+`rev` 可选；不填写 `rev` 时，`cargo xtask plugins sync` 会使用插件仓库默认分支的最新提交。
 
 ## 平台支持
 
 - **Linux**：完整实现。
-- **macOS / Windows**：`platform/macos.rs`、`platform/windows.rs` 为占位实现，后续可使用 `system_profiler` / WMI 补齐。
-
-## 开发约定
-
-- 注释使用中文；错误信息与日志使用英文。
-- 必要的函数、结构体、字段补充中文文档注释。
-- 不提交真实硬件、主机名、IP、MAC 等个人数据。
-- 不新增 crates.io 依赖。
+- **macOS / Windows**：`platform/macos.rs`、`platform/windows.rs` 为占位实现。
 
 ## License
 
