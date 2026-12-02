@@ -23,7 +23,7 @@ use crate::{IP_SURFACE_ID, PLUGIN_ID, SURFACE_ID};
 type Rgba8 = (u8, u8, u8, u8);
 
 /// 宿主注入的 Surface 跳转回调（与 `NativeSurfaceHost::navigate` 签名一致）。
-type NavigateFn = Rc<dyn Fn(&mut App, &str, BTreeMap<String, String>)>;
+type NavigateFn = Rc<dyn Fn(&mut App, Option<&str>, &str, BTreeMap<String, String>)>;
 
 /// 语义配色面板（暗色 / 亮色两套）。
 #[derive(Clone, Copy)]
@@ -462,7 +462,7 @@ impl Render for HostInfoView {
                     let mut params = BTreeMap::new();
                     // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
                     params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
-                    navigate(cx, IP_SURFACE_ID, params);
+                    navigate(cx, Some(PLUGIN_ID), IP_SURFACE_ID, params);
                 }),
             );
 
@@ -900,7 +900,7 @@ impl Render for IpView {
                     let mut params = BTreeMap::new();
                     // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
                     params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
-                    navigate(cx, SURFACE_ID, params);
+                    navigate(cx, Some(PLUGIN_ID), SURFACE_ID, params);
                 }),
             );
 
