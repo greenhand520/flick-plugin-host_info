@@ -1,0 +1,27 @@
+.idea
+
+/target
+
+# vibe coding
+.claude
+.mimocode
+.codex
+.opencode
+.agents
+.omp
+.superpowers
+.planning
+**/superpowers/
+**/design/
+**/plans/
+**/operations/
+**/development/
+findings.md
+progress.md
+task_plan.md
+
+# local build cache (read-only ~/.cargo workaround)
+.cargo-home
+.gpui_probe
+
+/Cargo.lock
