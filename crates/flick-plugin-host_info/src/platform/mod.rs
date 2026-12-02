@@ -11,6 +11,8 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+use std::time::Duration;
+
 use crate::ip::IpReport;
 use crate::report::SystemReport;
 
@@ -34,7 +36,7 @@ pub(crate) fn collect() -> SystemReport {
     }
 }
 
-/// 采集当前平台的 IP 信息。
+/// 采集当前平台的 IP 信息（完整采集，可能阻塞数秒）。
 pub(crate) fn collect_ip() -> IpReport {
     #[cfg(target_os = "linux")]
     {
@@ -50,6 +52,30 @@ pub(crate) fn collect_ip() -> IpReport {
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
+        IpReport::default()
+    }
+}
+
+/// 在给定预算内采集当前平台的 IP 信息。
+///
+/// 预算用尽时返回「未完成」快照（`IpReport::pending == true`），
+/// 由调用方稍后在后台补齐全量数据，从而避免动作点击后长时间无响应。
+pub(crate) fn collect_ip_with_budget(budget: Duration) -> IpReport {
+    #[cfg(target_os = "linux")]
+    {
+        linux::collect_ip_with_budget(budget)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::collect_ip_with_budget(budget)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::collect_ip_with_budget(budget)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = budget;
         IpReport::default()
     }
 }

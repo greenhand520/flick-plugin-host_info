@@ -12,6 +12,7 @@ mod surface;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
@@ -37,6 +38,17 @@ pub const IP_SURFACE_ID: &str = "ip";
 
 /// IP 信息动作 id（必须带插件 id 前缀）。
 pub const IP_ACTION_ID: &str = "flick.plugin.host_info.ip";
+
+/// 首屏采集预算：超过这个时间就先弹出 Surface，网络信息在后台补齐。
+const IP_QUICK_BUDGET: Duration = Duration::from_millis(250);
+
+/// 完整采集一次 IP 信息（供原生视图后台补齐使用）。
+///
+/// 这里不做任何缓存：网络出口、局域网地址都可能随时变化，
+/// 缓存只会让用户看到过期的「未获取」或旧 IP，代价远大于重新采集。
+pub(crate) fn collect_full_ip() -> IpReport {
+    IpReport::collect()
+}
 
 // 转出给生成代码使用的原生视图工厂注册函数。
 pub use native::native_factories;
@@ -99,8 +111,9 @@ impl ActionHandler for IpHandler {
                 message: "ip action does not accept input".into(),
             });
         }
-        // 采集一次快照，序列化后经 Surface 参数交给原生视图。
-        let report = IpReport::collect();
+        // 首屏只做短预算采集，网络信息缺失时由原生视图在后台补齐，
+        // 保证点击后立即弹出 Surface。
+        let report = IpReport::collect_quick(IP_QUICK_BUDGET);
         let mut params = BTreeMap::new();
         params.insert("report".to_string(), report.to_json().to_string());
         let content = surface::fallback_surface_ip(&report);
@@ -232,5 +245,56 @@ mod tests {
     fn ip_action_id_is_namespaced() {
         let d = ip_descriptor();
         assert!(d.id.as_str().starts_with(&format!("{PLUGIN_ID}.")));
+    }
+
+    #[test]
+    fn pending_flag_roundtrips_through_json() {
+        // `pending` 必须能经 Surface 参数完整往返，否则原生视图无法判断占位状态。
+        let pending = IpReport {
+            pending: true,
+            ..IpReport::default()
+        };
+        assert!(IpReport::from_json(&pending.to_json()).pending);
+        let done = IpReport {
+            pending: false,
+            ..IpReport::default()
+        };
+        assert!(!IpReport::from_json(&done.to_json()).pending);
+        // 旧版本参数没有该字段时按「已完成」处理，保持向后兼容。
+        let legacy = serde_json::json!({ "lan_ipv4": "192.0.2.10" });
+        assert!(!IpReport::from_json(&legacy).pending);
+    }
+
+    #[test]
+    fn quick_collect_with_zero_budget_marks_pending() {
+        // 预算为零时必须立即返回，并把网络信息标记为待补齐。
+        let started = std::time::Instant::now();
+        let report = IpReport::collect_quick(Duration::ZERO);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(report.pending);
+        assert!(report.to_json().is_object());
+    }
+
+    #[test]
+    fn quick_collect_respects_budget() {
+        // 首屏采集必须严格遵守预算，否则点击后仍会出现明显卡顿。
+        let started = std::time::Instant::now();
+        let report = IpReport::collect_quick(IP_QUICK_BUDGET);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < IP_QUICK_BUDGET + Duration::from_millis(400),
+            "quick collect took {elapsed:?}"
+        );
+        // 预算内拿不到两条链路时一定标记为待补齐。
+        assert!(report.pending);
+    }
+
+    #[test]
+    fn full_collect_returns_non_pending_report() {
+        // 后台补齐路径不做缓存，但必须给出「已完成」的快照，
+        // 否则原生视图会一直停留在「查询中…」。
+        let report = collect_full_ip();
+        assert!(!report.pending);
+        assert!(report.to_json().is_object());
     }
 }

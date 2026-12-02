@@ -6,5 +6,5 @@
 mod ip;
 mod system;
 
-pub(crate) use ip::collect_ip;
+pub(crate) use ip::{collect_ip, collect_ip_with_budget};
 pub(crate) use system::collect;

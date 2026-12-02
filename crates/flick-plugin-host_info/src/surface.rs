@@ -126,21 +126,36 @@ pub fn fallback_surface(r: &SystemReport) -> SurfaceContent {
 
 /// 依据 IP 采集结果构造声明式回退 Surface（上层概览 + 下层接口列表）。
 pub fn fallback_surface_ip(r: &IpReport) -> SurfaceContent {
+    // 尚未拿到网络地理信息时用占位文案，避免把空字符串展示成「没有网络」。
+    let placeholder = |value: &str| {
+        if r.pending && value.trim().is_empty() {
+            "查询中…".to_string()
+        } else {
+            value.to_string()
+        }
+    };
     // 上层：网络概览
-    let overview = vec![
+    let mut overview = vec![
         kv("内网 IPv4", ip_only(&r.lan_ipv4)),
         kv("内网 IPv6", r.lan_ipv6.clone()),
         kv("内网接口", r.lan_interface.clone()),
-        kv("公网 IP", r.public_ip.clone()),
-        kv("公网地址", display_address(&r.public_addr, &r.public_flag)),
-        kv("公网运营商", r.public_isp.clone()),
-        kv("国外 IP", r.foreign_ip.clone()),
+        kv("公网 IP", placeholder(&r.public_ip)),
+        kv(
+            "公网地址",
+            placeholder(&display_address(&r.public_addr, &r.public_flag)),
+        ),
+        kv("公网运营商", placeholder(&r.public_isp)),
+        kv("国外 IP", placeholder(&r.foreign_ip)),
         kv(
             "国外地址",
-            display_address(&r.foreign_addr, &r.foreign_flag),
+            placeholder(&display_address(&r.foreign_addr, &r.foreign_flag)),
         ),
-        kv("国外运营商", r.foreign_isp.clone()),
+        kv("国外运营商", placeholder(&r.foreign_isp)),
     ];
+    // 仍在后台补齐时补一行状态说明，完整结果不额外加噪。
+    if r.pending {
+        overview.push(kv("状态", "网络信息查询中…"));
+    }
 
     // 下层：每个接口只展示 IPv4 / IPv6 / MAC，并附带接口含义。
     let mut ifaces: Vec<SurfaceNode> = Vec::new();

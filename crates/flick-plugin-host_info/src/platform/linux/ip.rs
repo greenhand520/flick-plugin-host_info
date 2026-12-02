@@ -6,6 +6,8 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use super::system::{driver_name, read_file, run};
 use crate::ip::{classify_interface, flag_from_geo_fields, IpReport, NetInterface};
@@ -31,11 +33,50 @@ struct GeoInfo {
     location: String,
 }
 
-/// 采集 Linux 的 IP 信息。
+/// 单条地理信息链路的总时限：链内地址并行竞速，取最先返回的成功结果。
+const GEO_CHAIN_TIMEOUT: Duration = Duration::from_millis(3500);
+
+/// 公网 / 国外两条网络链路的标识，用于从共享 channel 区分结果来源。
+#[derive(Clone, Copy)]
+enum Link {
+    /// 国内直连出口。
+    Public,
+    /// 海外 / 代理出口。
+    Foreign,
+}
+
+/// 采集 Linux 的 IP 信息（完整采集，仅受单链路总时限约束）。
 pub(crate) fn collect_ip() -> IpReport {
-    // 公网 / 国外查询走网络，放到后台线程并行执行，避免串行等待。
-    let public_handle = std::thread::spawn(fetch_public_geo);
-    let foreign_handle = std::thread::spawn(fetch_foreign_geo);
+    collect_ip_with_budget(Duration::from_secs(8))
+}
+
+/// 在 `budget` 内采集 IP 信息，超时未完成的地理信息由 `pending` 标记。
+///
+/// 网络接口来自本地 `ip -j addr`（通常 <10ms），一定会返回；公网 / 国外
+/// 两条网络链路最多等待 `budget`，任一未完成即置 `pending = true`，
+/// 由调用方稍后在后台补齐全量数据。
+pub(crate) fn collect_ip_with_budget(budget: Duration) -> IpReport {
+    let started = Instant::now();
+
+    // 公网 / 国外查询走网络，放到后台线程并行执行，结果经 channel 回传，
+    // 这样主线程可以按预算超时放弃等待，而不是 join 到两条链全部结束。
+    // 每条链路无论成功与否都会回传一个结果，便于区分「查完了但没有」
+    // 与「还在查」：前者应展示「未获取」，后者应展示「查询中」。
+    let (tx, rx) = mpsc::channel::<(Link, Option<GeoInfo>)>();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((Link::Public, fetch_public_geo()));
+        });
+    }
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((Link::Foreign, fetch_foreign_geo()));
+        });
+    }
+    // 主线程不参与发送，及时释放，避免 channel 永不关闭。
+    drop(tx);
 
     // 网络接口来自 `ip -j addr`，本地命令、无需联网。
     let interfaces = run("ip", &["-j", "addr"])
@@ -43,8 +84,36 @@ pub(crate) fn collect_ip() -> IpReport {
         .unwrap_or_default();
     let (lan_ipv4, lan_ipv6, lan_interface) = choose_lan(&interfaces);
 
-    let public = public_handle.join().unwrap_or_default();
-    let foreign = foreign_handle.join().unwrap_or_default();
+    // 按剩余预算收取两条链路的结果，先到先收，不做固定顺序等待。
+    let deadline = started + budget;
+    let mut public: Option<GeoInfo> = None;
+    let mut foreign: Option<GeoInfo> = None;
+    let mut public_done = false;
+    let mut foreign_done = false;
+    while !public_done || !foreign_done {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok((Link::Public, geo)) => {
+                public = geo;
+                public_done = true;
+            }
+            Ok((Link::Foreign, geo)) => {
+                foreign = geo;
+                foreign_done = true;
+            }
+            // 预算内没等到结果：标记未完成，稍后由调用方在后台补齐。
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            // 发送端全部退出，说明两条链路都已有结论（可能为空）。
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    // 只有「链路还没给结论」才算未完成；查完但没有结果是真实结果。
+    let pending = !(public_done && foreign_done);
+    let public = public.unwrap_or_default();
+    let foreign = foreign.unwrap_or_default();
 
     // 位置优先取国内直连出口的地理信息；没有时退回国外出口的位置。
     let location = if !public.location.is_empty() {
@@ -82,6 +151,7 @@ pub(crate) fn collect_ip() -> IpReport {
         foreign_flag,
         location,
         interfaces,
+        pending,
     }
 }
 
@@ -93,7 +163,7 @@ fn http_get(url: &str) -> Option<String> {
             "--connect-timeout",
             "2",
             "--max-time",
-            "4",
+            "3",
             "-A",
             "curl/8.1.2",
             url,
@@ -296,45 +366,61 @@ fn parse_geo_body(body: &str) -> Option<GeoInfo> {
     parse_plain_geo(body)
 }
 
-/// 查询公网 IP（国内直连出口，优先不经过代理的国内服务）。
-fn fetch_public_geo() -> GeoInfo {
-    for url in [
-        // 国内服务：返回「当前 IP / 归属地」。
-        "https://myip.ipip.net",
-        "https://my.ip.cn/json/",
-        "https://qifu-api.baidubce.com/ip/local/geo/v1/district?ip=",
-        "https://ip.3322.net",
-        // 最后兜底：拿得到 IP，但没有归属地。
-        "https://api.ipify.org?format=json",
-    ] {
-        if let Some(body) = http_get(url) {
-            if let Some(g) = parse_geo_body(&body) {
-                if !g.ip.is_empty() {
-                    return g;
+/// 国内直连出口候选地址（返回「当前 IP / 归属地」）。
+const PUBLIC_GEO_URLS: &[&str] = &[
+    "https://myip.ipip.net",
+    "https://my.ip.cn/json/",
+    "https://qifu-api.baidubce.com/ip/local/geo/v1/district?ip=",
+    "https://ip.3322.net",
+    // 最后兜底：拿得到 IP，但没有归属地。
+    "https://api.ipify.org?format=json",
+];
+
+/// 海外 / 代理出口候选地址。
+///
+/// 这些地址在中国大陆网络下可用性差异极大，实测结果：
+/// `ip-api.com` 稳定 0.6–0.7s 命中；`ipwho.is` / `api.ip.sb` 偶发超时但多数可用；
+/// `ifconfig.co` 抖动明显；`ipinfo.io` 对 curl UA 直接返回 406、`api.myip.com`
+/// 始终连不通，已从候选列表中移除，避免白白占用并发线程。
+const FOREIGN_GEO_URLS: &[&str] = &[
+    "http://ip-api.com/json/?lang=zh-CN",
+    "https://ipwho.is/",
+    "https://api.ip.sb/geoip",
+    "https://ifconfig.co/json",
+];
+
+/// 并行请求一组地址，返回最先解析成功的非空结果。
+///
+/// 这些公共服务各自都有概率超时或被限流，串行兜底会把多个超时累加起来；
+/// 并行竞速后总耗时约等于「最快的那个」，稳定性也由「任一成功」保证。
+fn fetch_first(urls: &[&str], timeout: Duration) -> Option<GeoInfo> {
+    let (tx, rx) = mpsc::channel::<GeoInfo>();
+    for url in urls {
+        let tx = tx.clone();
+        let url = (*url).to_string();
+        std::thread::spawn(move || {
+            if let Some(body) = http_get(&url) {
+                if let Some(geo) = parse_geo_body(&body) {
+                    if !geo.ip.is_empty() {
+                        let _ = tx.send(geo);
+                    }
                 }
             }
-        }
+        });
     }
-    GeoInfo::default()
+    // 主线程不参与发送，全部失败时 channel 会断开，`recv_timeout` 立即返回。
+    drop(tx);
+    rx.recv_timeout(timeout).ok()
+}
+
+/// 查询公网 IP（国内直连出口，优先不经过代理的国内服务）。
+fn fetch_public_geo() -> Option<GeoInfo> {
+    fetch_first(PUBLIC_GEO_URLS, GEO_CHAIN_TIMEOUT)
 }
 
 /// 查询国外（海外 / 代理出口）IP 与地理位置。
-fn fetch_foreign_geo() -> GeoInfo {
-    for url in [
-        "https://api.ip.sb/geoip",
-        "https://ipwho.is/",
-        "https://ipinfo.io/json",
-        "https://ifconfig.co/json",
-    ] {
-        if let Some(body) = http_get(url) {
-            if let Some(g) = parse_geo_body(&body) {
-                if !g.ip.is_empty() {
-                    return g;
-                }
-            }
-        }
-    }
-    GeoInfo::default()
+fn fetch_foreign_geo() -> Option<GeoInfo> {
+    fetch_first(FOREIGN_GEO_URLS, GEO_CHAIN_TIMEOUT)
 }
 
 /// 从 `ip -j addr` 的 JSON 输出解析全部网络接口。

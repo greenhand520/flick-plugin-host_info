@@ -53,12 +53,25 @@ pub struct IpReport {
     pub location: String,
     /// 全部网络接口。
     pub interfaces: Vec<NetInterface>,
+    /// 是否仍在后台补齐网络地理信息（`true` 时公网 / 国外字段尚不可信）。
+    pub pending: bool,
 }
 
 impl IpReport {
     /// 采集当前主机的 IP 信息（按编译目标分派到对应平台实现）。
+    ///
+    /// 会阻塞到公网 / 国外两条网络链路都结束或超时，适合放在后台线程调用。
     pub fn collect() -> Self {
         crate::platform::collect_ip()
+    }
+
+    /// 在给定预算内尽量采集 IP 信息，超时即返回「未完成」快照。
+    ///
+    /// 网络接口来自本地命令（通常 <10ms），一定返回；公网 / 国外地理信息
+    /// 最多等待 `budget`，超时则置 [`IpReport::pending`] 为 `true`，由调用方
+    /// 稍后在后台补齐全量数据。这样点击动作后可以立刻弹出 Surface。
+    pub fn collect_quick(budget: std::time::Duration) -> Self {
+        crate::platform::collect_ip_with_budget(budget)
     }
 
     /// 序列化为 `serde_json::Value`，用于经 Surface 参数传递给原生视图。
@@ -92,6 +105,7 @@ impl IpReport {
             "foreign_flag": self.foreign_flag,
             "location": self.location,
             "interfaces": interfaces,
+            "pending": self.pending,
         })
     }
 
@@ -141,6 +155,7 @@ impl IpReport {
             foreign_flag: s(v, "foreign_flag"),
             location: s(v, "location"),
             interfaces,
+            pending: v.get("pending").and_then(|x| x.as_bool()).unwrap_or(false),
         }
     }
 }

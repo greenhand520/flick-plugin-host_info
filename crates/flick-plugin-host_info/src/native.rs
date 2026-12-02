@@ -5,6 +5,7 @@
 //! 所有配色以语义 token 形式集中定义，切换主题时整体重绘。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use flick_ui::render::col;
@@ -461,10 +462,7 @@ impl NativeSurfaceFactory for HostInfoFactory {
         let dark = lum < 0.5;
 
         let entity = cx.new(|_cx| HostInfoView::new(report, dark));
-        NativeSurface {
-            view: entity.into(),
-            push_search: None,
-        }
+        NativeSurface::new(entity.into(), None)
     }
 }
 
@@ -648,6 +646,18 @@ impl IpView {
             copied_ip: None,
         }
     }
+
+    /// 后台采集完成后替换快照（调用方负责触发重绘）。
+    fn apply_report(&mut self, report: IpReport) {
+        // 后台补全期间用户可能已经复制过内容，这里只重置复制状态，
+        // 避免把「已复制」错标到新的 IP 上。
+        if self.report.public_ip != report.public_ip || self.report.foreign_ip != report.foreign_ip
+        {
+            self.copied = false;
+            self.copied_ip = None;
+        }
+        self.report = report;
+    }
 }
 
 impl Render for IpView {
@@ -658,6 +668,18 @@ impl Render for IpView {
             Palette::light()
         };
         let r = &self.report;
+
+        // 网络地理信息仍在后台补齐时，用「查询中…」占位而不是展示空值。
+        let pending = r.pending;
+        let or_pending = |value: &str| -> String {
+            if pending && value.trim().is_empty() {
+                "查询中…".to_string()
+            } else {
+                value.to_string()
+            }
+        };
+        let public_ip = or_pending(&r.public_ip);
+        let foreign_ip = or_pending(&r.foreign_ip);
 
         // 上层：内网 / 公网 / 国外三张卡片，IP 旁带复制按钮。
         let lan_v4 = ip_only(&r.lan_ipv4);
@@ -681,7 +703,7 @@ impl Render for IpView {
             .child(txt("公网", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
             .child(ip_card_head(
                 &p,
-                r.public_ip.clone(),
+                public_ip.clone(),
                 r.public_ip.clone(),
                 1,
                 copied_ip == Some(1),
@@ -690,16 +712,16 @@ impl Render for IpView {
             .child(kv_row(
                 &p,
                 "地址",
-                &display_address(&r.public_addr, &r.public_flag),
+                &or_pending(&display_address(&r.public_addr, &r.public_flag)),
             ))
-            .child(kv_row(&p, "运营商", &r.public_isp));
+            .child(kv_row(&p, "运营商", &or_pending(&r.public_isp)));
 
         let card_foreign = card(&p)
             .flex_1()
             .child(txt("国外", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
             .child(ip_card_head(
                 &p,
-                r.foreign_ip.clone(),
+                foreign_ip.clone(),
                 r.foreign_ip.clone(),
                 2,
                 copied_ip == Some(2),
@@ -708,9 +730,9 @@ impl Render for IpView {
             .child(kv_row(
                 &p,
                 "地址",
-                &display_address(&r.foreign_addr, &r.foreign_flag),
+                &or_pending(&display_address(&r.foreign_addr, &r.foreign_flag)),
             ))
-            .child(kv_row(&p, "运营商", &r.foreign_isp));
+            .child(kv_row(&p, "运营商", &or_pending(&r.foreign_isp)));
 
         let layer1 = div()
             .flex()
@@ -790,23 +812,39 @@ pub struct IpFactory;
 
 impl NativeSurfaceFactory for IpFactory {
     fn create(&self, init: NativeSurfaceInit<'_>, cx: &mut App) -> NativeSurface {
+        // 参数缺失属于异常路径，此时也不能在 UI 线程上做完整网络采集，
+        // 用零预算快速快照占位，随后由下面的后台补齐逻辑填上真实数据。
         let report = init
             .params
             .get("report")
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .map(|v| IpReport::from_json(&v))
-            .unwrap_or_else(IpReport::collect);
+            .unwrap_or_else(|| IpReport::collect_quick(Duration::ZERO));
 
         // 以宿主面板背景亮度推断初始主题。
         let (r0, g0, b0, _) = init.style.panel_bg;
         let lum = (0.299 * r0 as f32 + 0.587 * g0 as f32 + 0.114 * b0 as f32) / 255.0;
         let dark = lum < 0.5;
 
+        // 首屏快照仍缺网络地理信息时，在后台跑一次完整采集，完成后原地刷新。
+        let needs_backfill = report.pending;
         let entity = cx.new(|_cx| IpView::new(report, dark));
-        NativeSurface {
-            view: entity.into(),
-            push_search: None,
+        if needs_backfill {
+            let weak = entity.downgrade();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                // 采集是阻塞调用（curl / 本地命令），放到后台执行器上跑。
+                let report = cx
+                    .background_spawn(async move { crate::collect_full_ip() })
+                    .await;
+                // 视图可能已被关闭，更新失败直接忽略。
+                let _ = weak.update(cx, |this, cx| {
+                    this.apply_report(report);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
+        NativeSurface::new(entity.into(), None)
     }
 }
 

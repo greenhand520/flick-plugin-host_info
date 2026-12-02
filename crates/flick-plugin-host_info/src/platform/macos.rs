@@ -2,6 +2,8 @@
 //!
 //! 后续可通过 `system_profiler`、`sysctl`、`ioreg` 等只读命令补齐各字段。
 
+use std::time::Duration;
+
 use crate::ip::IpReport;
 use crate::report::SystemReport;
 
@@ -16,5 +18,10 @@ pub(crate) fn collect() -> SystemReport {
 
 /// 采集 macOS 的 IP 信息（当前为占位，返回默认值）。
 pub(crate) fn collect_ip() -> IpReport {
+    IpReport::default()
+}
+
+/// 在给定预算内采集 macOS 的 IP 信息（占位实现，忽略预算）。
+pub(crate) fn collect_ip_with_budget(_budget: Duration) -> IpReport {
     IpReport::default()
 }
