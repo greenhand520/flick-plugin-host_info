@@ -1,12 +1,15 @@
 //! 主机信息原生自绘界面（基于 gpui-kit）。
 //!
 //! 采用现代扁平风格：三层布局，第一层三张大卡片（主机型号 / 系统信息 / 运行信息），
-//! 第二层软件信息，第三层硬件信息。初始主题由宿主样式推断（后续由宿主事件通知切换）。
-//! 所有配色以语义 token 形式集中定义，切换主题时整体重绘。
+//! 第二层软件信息，第三层硬件信息。初始配色由宿主当前主题决定，运行中宿主切换
+//! 主题时通过 `apply_theme` 回调同步重绘。所有配色以语义 token 形式集中定义。
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use flick_domain::ThemeMode;
 use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use flick_ui::render::col;
 use gpui_kit::component::label::Label;
@@ -18,6 +21,9 @@ use crate::{IP_SURFACE_ID, PLUGIN_ID, SURFACE_ID};
 
 /// 由 RGBA 四元组构成的颜色别名。
 type Rgba8 = (u8, u8, u8, u8);
+
+/// 宿主注入的 Surface 跳转回调（与 `NativeSurfaceHost::navigate` 签名一致）。
+type NavigateFn = Rc<dyn Fn(&mut App, &str, BTreeMap<String, String>)>;
 
 /// 语义配色面板（暗色 / 亮色两套）。
 #[derive(Clone, Copy)]
@@ -254,16 +260,39 @@ pub struct HostInfoView {
     dark: bool,
     /// 是否已点击过底部「复制信息」按钮（用于切换按钮文案）。
     copied: bool,
+    /// 首份快照是否仍在后台采集中（导航进入时没有预置快照）。
+    loading: bool,
+    /// 宿主注入的跳转入口，用于切换到「IP 信息」Surface。
+    navigate: NavigateFn,
 }
 
 impl HostInfoView {
     /// 构造视图。
-    fn new(report: SystemReport, dark: bool) -> Self {
+    fn new(
+        report: SystemReport,
+        dark: bool,
+        loading: bool,
+        navigate: NavigateFn,
+    ) -> Self {
         Self {
             report,
             dark,
             copied: false,
+            loading,
+            navigate,
         }
+    }
+
+    /// 切换主题（宿主主题变化时由 `apply_theme` 回调调用）。
+    fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+    }
+
+    /// 后台采集完成后回填快照。
+    fn apply_report(&mut self, report: SystemReport) {
+        self.report = report;
+        self.loading = false;
+        self.copied = false;
     }
 }
 
@@ -274,6 +303,21 @@ impl Render for HostInfoView {
         } else {
             Palette::light()
         };
+        // 首份快照还在后台采集：先给出占位，避免闪出一屏空白卡片。
+        if self.loading {
+            return div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .p(px(6.0))
+                .bg(col(p.bg))
+                .child(
+                    card(&p)
+                        .w_full()
+                        .child(txt("正在采集系统信息…", 13.0, p.muted)),
+                )
+                .into_any_element();
+        }
         let r = &self.report;
 
         // 第一层：三张大卡片
@@ -395,39 +439,74 @@ impl Render for HostInfoView {
         // 保证至少有内容（避免未使用 mut 警告在空分支时的死代码）。
         hardware = hardware.child(div().h(px(0.0)));
 
+        // 「IP 信息」跳转按钮：放在「复制信息」之前，通过宿主导航能力切换 Surface。
+        let to_ip = div()
+            .id("host-nav-ip")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(10.0))
+            .bg(col(p.card))
+            .border_1()
+            .border_color(col(p.border))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .child(txt("IP 信息", 12.0, p.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    let navigate = this.navigate.clone();
+                    let mut params = BTreeMap::new();
+                    // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
+                    params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
+                    navigate(cx, IP_SURFACE_ID, params);
+                }),
+            );
+
         // 底部「复制信息」按钮：把全部信息以纯文本写入系统剪贴板。
-        let footer = div().flex().flex_row().justify_end().w_full().child(
-            div()
-                .id("host-copy-btn")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(14.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
-                .bg(col(p.accent))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .child(txt(
-                    if self.copied {
-                        "已复制 ✓"
-                    } else {
-                        "复制信息"
-                    },
-                    12.0,
-                    (255, 255, 255, 255),
-                ))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _ev, _window, cx| {
-                        let text = clipboard_text(&this.report);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        this.copied = true;
-                        cx.notify();
-                    }),
-                ),
-        );
+        let footer = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .items_center()
+            .gap(px(8.0))
+            .w_full()
+            .child(to_ip)
+            .child(
+                div()
+                    .id("host-copy-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(col(p.accent))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(txt(
+                        if self.copied {
+                            "已复制 ✓"
+                        } else {
+                            "复制信息"
+                        },
+                        12.0,
+                        (255, 255, 255, 255),
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            let text = clipboard_text(&this.report);
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.copied = true;
+                            cx.notify();
+                        }),
+                    ),
+            );
 
         div()
             .flex()
@@ -440,6 +519,7 @@ impl Render for HostInfoView {
             .child(software)
             .child(hardware)
             .child(footer)
+            .into_any_element()
     }
 }
 
@@ -448,21 +528,47 @@ pub struct HostInfoFactory;
 
 impl NativeSurfaceFactory for HostInfoFactory {
     fn create(&self, init: NativeSurfaceInit<'_>, cx: &mut App) -> NativeSurface {
-        // 从参数中读取序列化后的报告；缺失时采集一次作为兜底。
-        let report = init
+        // 从参数中读取序列化后的报告；导航进入时没有快照，先占位再后台补齐。
+        let parsed = init
             .params
             .get("report")
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .map(|v| SystemReport::from_json(&v))
-            .unwrap_or_else(SystemReport::collect);
+            .map(|v| SystemReport::from_json(&v));
+        let loading = parsed.is_none();
+        let report = parsed.unwrap_or_default();
 
-        // 以宿主面板背景的亮度推断初始主题，随后用户可手动切换。
-        let (r0, g0, b0, _) = init.style.panel_bg;
-        let lum = (0.299 * r0 as f32 + 0.587 * g0 as f32 + 0.114 * b0 as f32) / 255.0;
-        let dark = lum < 0.5;
+        // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
+        let dark = matches!(init.theme, ThemeMode::Dark);
+        let navigate = init.host.navigate.clone();
 
-        let entity = cx.new(|_cx| HostInfoView::new(report, dark));
-        NativeSurface::new(entity.into(), None)
+        let entity = cx.new(|_cx| HostInfoView::new(report, dark, loading, navigate));
+
+        // 没有预置快照时在后台采集一次再回填（采集约 200ms，不能阻塞 UI 线程）。
+        if loading {
+            let weak = entity.downgrade();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let report = cx
+                    .background_spawn(async move { SystemReport::collect() })
+                    .await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.apply_report(report);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+
+        let weak = entity.downgrade();
+        let mut surface = NativeSurface::new(entity.into(), None);
+        // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
+        surface.apply_theme = Some(Box::new(move |cx, theme, _style| {
+            let dark = matches!(theme, ThemeMode::Dark);
+            let _ = weak.update(cx, |this, cx| {
+                this.set_dark(dark);
+                cx.notify();
+            });
+        }));
+        surface
     }
 }
 
@@ -634,17 +740,29 @@ pub struct IpView {
     copied: bool,
     /// 最近一次复制的是哪个卡片 IP（0=内网，1=公网，2=国外）。
     copied_ip: Option<u8>,
+    /// 宿主注入的跳转入口，用于切换到「系统信息」Surface。
+    navigate: NavigateFn,
 }
 
 impl IpView {
     /// 构造视图。
-    fn new(report: IpReport, dark: bool) -> Self {
+    fn new(
+        report: IpReport,
+        dark: bool,
+        navigate: NavigateFn,
+    ) -> Self {
         Self {
             report,
             dark,
             copied: false,
             copied_ip: None,
+            navigate,
         }
+    }
+
+    /// 切换主题（宿主主题变化时由 `apply_theme` 回调调用）。
+    fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
     }
 
     /// 后台采集完成后替换快照（调用方负责触发重绘）。
@@ -759,40 +877,75 @@ impl Render for IpView {
             }
         }
 
+        // 「系统信息」跳转按钮：放在「复制信息」之前，通过宿主导航能力切换 Surface。
+        let to_host = div()
+            .id("ip-nav-host")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(10.0))
+            .bg(col(p.card))
+            .border_1()
+            .border_color(col(p.border))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .child(txt("系统信息", 12.0, p.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    let navigate = this.navigate.clone();
+                    let mut params = BTreeMap::new();
+                    // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
+                    params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
+                    navigate(cx, SURFACE_ID, params);
+                }),
+            );
+
         // 底部「复制信息」按钮。
-        let footer = div().flex().flex_row().justify_end().w_full().child(
-            div()
-                .id("ip-copy-btn")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .px(px(14.0))
-                .py(px(8.0))
-                .rounded(px(10.0))
-                .bg(col(p.accent))
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.9))
-                .child(txt(
-                    if self.copied {
-                        "已复制 ✓"
-                    } else {
-                        "复制信息"
-                    },
-                    12.0,
-                    (255, 255, 255, 255),
-                ))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _ev, _window, cx| {
-                        let text = clipboard_text_ip(&this.report);
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        this.copied = true;
-                        this.copied_ip = None;
-                        cx.notify();
-                    }),
-                ),
-        );
+        let footer = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .items_center()
+            .gap(px(8.0))
+            .w_full()
+            .child(to_host)
+            .child(
+                div()
+                    .id("ip-copy-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(col(p.accent))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(txt(
+                        if self.copied {
+                            "已复制 ✓"
+                        } else {
+                            "复制信息"
+                        },
+                        12.0,
+                        (255, 255, 255, 255),
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            let text = clipboard_text_ip(&this.report);
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.copied = true;
+                            this.copied_ip = None;
+                            cx.notify();
+                        }),
+                    ),
+            );
 
         div()
             .flex()
@@ -821,14 +974,13 @@ impl NativeSurfaceFactory for IpFactory {
             .map(|v| IpReport::from_json(&v))
             .unwrap_or_else(|| IpReport::collect_quick(Duration::ZERO));
 
-        // 以宿主面板背景亮度推断初始主题。
-        let (r0, g0, b0, _) = init.style.panel_bg;
-        let lum = (0.299 * r0 as f32 + 0.587 * g0 as f32 + 0.114 * b0 as f32) / 255.0;
-        let dark = lum < 0.5;
+        // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
+        let dark = matches!(init.theme, ThemeMode::Dark);
+        let navigate = init.host.navigate.clone();
 
         // 首屏快照仍缺网络地理信息时，在后台跑一次完整采集，完成后原地刷新。
         let needs_backfill = report.pending;
-        let entity = cx.new(|_cx| IpView::new(report, dark));
+        let entity = cx.new(|_cx| IpView::new(report, dark, navigate));
         if needs_backfill {
             let weak = entity.downgrade();
             cx.spawn(async move |cx: &mut AsyncApp| {
@@ -844,7 +996,18 @@ impl NativeSurfaceFactory for IpFactory {
             })
             .detach();
         }
-        NativeSurface::new(entity.into(), None)
+
+        let weak = entity.downgrade();
+        let mut surface = NativeSurface::new(entity.into(), None);
+        // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
+        surface.apply_theme = Some(Box::new(move |cx, theme, _style| {
+            let dark = matches!(theme, ThemeMode::Dark);
+            let _ = weak.update(cx, |this, cx| {
+                this.set_dark(dark);
+                cx.notify();
+            });
+        }));
+        surface
     }
 }
 

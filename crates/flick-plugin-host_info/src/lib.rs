@@ -17,9 +17,10 @@ use std::time::Duration;
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
     InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest,
-    PluginProfile, SurfaceKind, SurfacePlacement, UiSurfaceDecl,
+    PluginProfile, SurfaceContent, SurfaceEventKind, SurfaceKind, SurfaceNode, SurfacePlacement,
+    UiSurfaceDecl, SURFACE_SCHEMA_VERSION,
 };
-use flick_plugin::{ActionHandler, ActionSpec, Plugin};
+use flick_plugin::{ActionHandler, ActionSpec, Plugin, SurfaceError, SurfaceHandler, SurfaceSession};
 
 use crate::ip::IpReport;
 use crate::report::SystemReport;
@@ -52,6 +53,85 @@ pub(crate) fn collect_full_ip() -> IpReport {
 
 // 转出给生成代码使用的原生视图工厂注册函数。
 pub use native::native_factories;
+
+/// 原生视图导航到另一个 Surface 时附带的标记参数。
+///
+/// 带该标记说明目标 Surface 的首帧由原生视图自行在后台异步采集，
+/// 处理器无需在导航链路上阻塞采集（否则每次跳转都要等上百毫秒）。
+/// 声明式宿主（没有原生视图）永远不传该参数，此时处理器必须返回真实内容。
+pub const NATIVE_VIEW_PARAM: &str = "native_view";
+
+/// 构造「采集进行中」的占位内容。
+///
+/// 仅在原生视图导航、尚未拿到快照时使用；非原生宿主不会走到这里，
+/// 因此占位文案不会真正展示给用户。
+fn collecting_content(surface_id: &str) -> SurfaceContent {
+    let title = if surface_id == IP_SURFACE_ID {
+        "IP 信息"
+    } else {
+        "系统信息"
+    };
+    SurfaceContent {
+        schema_version: SURFACE_SCHEMA_VERSION,
+        title: Some(title.to_string()),
+        body: vec![SurfaceNode::Text {
+            id: None,
+            text: "正在采集…".to_string(),
+            muted: true,
+        }],
+    }
+}
+
+/// Surface 交互处理器。
+///
+/// 主要有两个职责：
+/// 1. 让「另一个 Surface」可以被导航打开（宿主 `open_surface` 要求插件提供 handler）；
+/// 2. 给没有原生视图的声明式宿主渲染回退内容。
+pub struct HostInfoSurfaceHandler;
+
+impl HostInfoSurfaceHandler {
+    /// 按 Surface id 与打开参数生成声明式回退内容。
+    ///
+    /// `params["report"]` 是打开 Surface 时附带的快照 JSON；导航进入时通常没有，
+    /// 此时优先返回占位（原生视图自理），声明式宿主则现场采集一次。
+    fn content(surface_id: &str, params: &BTreeMap<String, String>) -> SurfaceContent {
+        let raw = params.get("report");
+        if surface_id == IP_SURFACE_ID {
+            match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
+                Some(value) => surface::fallback_surface_ip(&IpReport::from_json(&value)),
+                None if params.contains_key(NATIVE_VIEW_PARAM) => collecting_content(surface_id),
+                None => surface::fallback_surface_ip(&IpReport::collect_quick(IP_QUICK_BUDGET)),
+            }
+        } else {
+            match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
+                Some(value) => surface::fallback_surface(&SystemReport::from_json(&value)),
+                None if params.contains_key(NATIVE_VIEW_PARAM) => collecting_content(surface_id),
+                None => surface::fallback_surface(&SystemReport::collect()),
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SurfaceHandler for HostInfoSurfaceHandler {
+    async fn on_event(
+        &self,
+        session: &SurfaceSession,
+        _event: SurfaceEventKind,
+        _ctx: PluginContext,
+    ) -> Result<SurfaceContent, SurfaceError> {
+        Ok(Self::content(session.surface_id.as_str(), &session.params))
+    }
+
+    async fn render(
+        &self,
+        session: &SurfaceSession,
+        params: &BTreeMap<String, String>,
+        _ctx: PluginContext,
+    ) -> Result<SurfaceContent, SurfaceError> {
+        Ok(Self::content(session.surface_id.as_str(), params))
+    }
+}
 
 /// 主机信息动作处理器。
 pub struct HostInfoHandler;
@@ -205,6 +285,12 @@ impl Plugin for HostInfoPlugin {
             },
         ]
     }
+
+    /// 两个 Surface 共用一个处理器：`surface_handlers()` 的默认实现会把它
+    /// 注册到 manifest 声明的每一个 Surface 上。
+    fn surface_handler(&self) -> Option<Arc<dyn SurfaceHandler>> {
+        Some(Arc::new(HostInfoSurfaceHandler))
+    }
 }
 
 #[cfg(test)]
@@ -296,5 +382,50 @@ mod tests {
         let report = collect_full_ip();
         assert!(!report.pending);
         assert!(report.to_json().is_object());
+    }
+
+    #[test]
+    fn plugin_registers_surface_handler_for_both_surfaces() {
+        // 两个 Surface 都必须有处理器，否则宿主 `open_surface` 无法解析导航目标。
+        let handlers = HostInfoPlugin.surface_handlers();
+        assert_eq!(handlers.len(), 2);
+        assert!(handlers.iter().any(|(id, _)| id == SURFACE_ID));
+        assert!(handlers.iter().any(|(id, _)| id == IP_SURFACE_ID));
+    }
+
+    #[test]
+    fn surface_handler_renders_from_report_param_without_collecting() {
+        // 带快照参数时必须直接渲染，不能再做一次耗时采集。
+        let report = SystemReport {
+            host_model: "Test Model".to_string(),
+            ..SystemReport::default()
+        };
+        let params = BTreeMap::from([("report".to_string(), report.to_json().to_string())]);
+
+        let started = std::time::Instant::now();
+        let content = HostInfoSurfaceHandler::content(SURFACE_ID, &params);
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert!(!content.body.is_empty());
+        assert_eq!(content.schema_version, SURFACE_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn surface_handler_navigation_uses_placeholder_instead_of_blocking() {
+        // 原生视图导航只带标记参数：处理器必须立即返回占位，避免每次跳转卡顿。
+        let params = BTreeMap::from([(NATIVE_VIEW_PARAM.to_string(), "1".to_string())]);
+        for surface_id in [SURFACE_ID, IP_SURFACE_ID] {
+            let started = std::time::Instant::now();
+            let content = HostInfoSurfaceHandler::content(surface_id, &params);
+            assert!(started.elapsed() < Duration::from_millis(50));
+            assert_eq!(
+                content.body.len(),
+                1,
+                "{surface_id} 应返回单条占位内容"
+            );
+            assert!(matches!(
+                &content.body[0],
+                SurfaceNode::Text { text, .. } if text == "正在采集…"
+            ));
+        }
     }
 }
