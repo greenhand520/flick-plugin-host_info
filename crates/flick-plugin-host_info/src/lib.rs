@@ -5,6 +5,7 @@
 //! 同时提供声明式 Surface 回退内容（`surface.rs`），保证在任何宿主上都有结果。
 
 mod native;
+mod platform;
 mod report;
 mod surface;
 
@@ -13,8 +14,8 @@ use std::sync::Arc;
 
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
-    InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest, PluginProfile,
-    SurfaceKind, SurfacePlacement, UiSurfaceDecl,
+    InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest,
+    PluginProfile, SurfaceKind, SurfacePlacement, UiSurfaceDecl,
 };
 use flick_plugin::{ActionHandler, ActionSpec, Plugin};
 
