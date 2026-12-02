@@ -17,8 +17,8 @@ use std::time::Duration;
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
     InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest,
-    PluginProfile, SurfaceContent, SurfaceEventKind, SurfaceKind, SurfaceNode, SurfacePlacement,
-    UiSurfaceDecl, SURFACE_SCHEMA_VERSION,
+    PluginProfile, SurfaceContent, SurfaceEventKind, SurfaceKind, SurfacePlacement,
+    UiSurfaceDecl,
 };
 use flick_plugin::{ActionHandler, ActionSpec, Plugin, SurfaceError, SurfaceHandler, SurfaceSession};
 
@@ -61,24 +61,20 @@ pub use native::native_factories;
 /// 声明式宿主（没有原生视图）永远不传该参数，此时处理器必须返回真实内容。
 pub const NATIVE_VIEW_PARAM: &str = "native_view";
 
-/// 构造「采集进行中」的占位内容。
+/// 构造导航进入目标 Surface 时的「高度骨架」内容。
 ///
-/// 仅在原生视图导航、尚未拿到快照时使用；非原生宿主不会走到这里，
-/// 因此占位文案不会真正展示给用户。
-fn collecting_content(surface_id: &str) -> SurfaceContent {
-    let title = if surface_id == IP_SURFACE_ID {
-        "IP 信息"
+/// 导航按钮只存在于原生视图里，因此这条路径只发生在原生宿主上：该声明式内容
+/// **不会被真正展示**，唯一用途是让宿主按节点数估算面板高度
+/// （`estimate_height` 只数 body 节点）。若返回单行占位，估算出的高度极小，
+/// 面板会瞬间塌缩变矮。所以这里返回与真实界面同结构的骨架：
+/// - 系统信息用 `SystemReport::default()` 的固定字段结构（不同步采集，避免 ~237ms 卡顿）；
+/// - IP 信息用零预算的 `collect_quick`，只跑本地 `ip -j addr`（实测约 2ms），
+///   接口数量与真实结果一致，公网字段标记为「查询中…」。
+fn navigation_skeleton(surface_id: &str) -> SurfaceContent {
+    if surface_id == IP_SURFACE_ID {
+        surface::fallback_surface_ip(&IpReport::collect_quick(Duration::ZERO))
     } else {
-        "系统信息"
-    };
-    SurfaceContent {
-        schema_version: SURFACE_SCHEMA_VERSION,
-        title: Some(title.to_string()),
-        body: vec![SurfaceNode::Text {
-            id: None,
-            text: "正在采集…".to_string(),
-            muted: true,
-        }],
+        surface::fallback_surface(&SystemReport::default())
     }
 }
 
@@ -92,20 +88,21 @@ pub struct HostInfoSurfaceHandler;
 impl HostInfoSurfaceHandler {
     /// 按 Surface id 与打开参数生成声明式回退内容。
     ///
-    /// `params["report"]` 是打开 Surface 时附带的快照 JSON；导航进入时通常没有，
-    /// 此时优先返回占位（原生视图自理），声明式宿主则现场采集一次。
+    /// `params["report"]` 是打开 Surface 时附带的快照 JSON；导航进入时通常没有：
+    /// 走 [`navigation_skeleton`] 返回与真实界面同结构的骨架（仅供宿主估算高度，
+    /// 原生视图自理首帧）。声明式宿主不会导航，故其无快照分支现场采集一次。
     fn content(surface_id: &str, params: &BTreeMap<String, String>) -> SurfaceContent {
         let raw = params.get("report");
         if surface_id == IP_SURFACE_ID {
             match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
                 Some(value) => surface::fallback_surface_ip(&IpReport::from_json(&value)),
-                None if params.contains_key(NATIVE_VIEW_PARAM) => collecting_content(surface_id),
+                None if params.contains_key(NATIVE_VIEW_PARAM) => navigation_skeleton(surface_id),
                 None => surface::fallback_surface_ip(&IpReport::collect_quick(IP_QUICK_BUDGET)),
             }
         } else {
             match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
                 Some(value) => surface::fallback_surface(&SystemReport::from_json(&value)),
-                None if params.contains_key(NATIVE_VIEW_PARAM) => collecting_content(surface_id),
+                None if params.contains_key(NATIVE_VIEW_PARAM) => navigation_skeleton(surface_id),
                 None => surface::fallback_surface(&SystemReport::collect()),
             }
         }
@@ -296,6 +293,7 @@ impl Plugin for HostInfoPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flick_domain::SURFACE_SCHEMA_VERSION;
 
     #[test]
     fn manifest_declares_namespaced_action_and_surface() {
@@ -410,22 +408,22 @@ mod tests {
     }
 
     #[test]
-    fn surface_handler_navigation_uses_placeholder_instead_of_blocking() {
-        // 原生视图导航只带标记参数：处理器必须立即返回占位，避免每次跳转卡顿。
+    fn surface_handler_navigation_returns_height_skeleton_without_blocking() {
+        // 原生视图导航只带标记参数：处理器必须立即返回与真实界面同结构的骨架，
+        // 既不能阻塞采集，也不能退回单行占位（否则面板高度会估算过小、瞬间变矮）。
         let params = BTreeMap::from([(NATIVE_VIEW_PARAM.to_string(), "1".to_string())]);
         for surface_id in [SURFACE_ID, IP_SURFACE_ID] {
             let started = std::time::Instant::now();
             let content = HostInfoSurfaceHandler::content(surface_id, &params);
-            assert!(started.elapsed() < Duration::from_millis(50));
-            assert_eq!(
-                content.body.len(),
-                1,
-                "{surface_id} 应返回单条占位内容"
+            assert!(
+                started.elapsed() < Duration::from_millis(100),
+                "{surface_id} 导航骨架不应阻塞采集"
             );
-            assert!(matches!(
-                &content.body[0],
-                SurfaceNode::Text { text, .. } if text == "正在采集…"
-            ));
+            assert!(
+                content.body.len() >= 2,
+                "{surface_id} 应返回多层骨架而非单行占位（实际 {} 层）",
+                content.body.len()
+            );
         }
     }
 }
