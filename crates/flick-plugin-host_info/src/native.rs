@@ -349,7 +349,7 @@ impl Render for HostInfoView {
             .child(card_system)
             .child(card_runtime);
 
-        // 第二层：软件信息（两列）
+        // 第二层：软件信息（保持两列布局，两列的值均左对齐）
         let software = card(&p)
             .w_full()
             .child(txt("软件信息", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
@@ -365,9 +365,9 @@ impl Render for HostInfoView {
                             .flex_col()
                             .gap(px(8.0))
                             .flex_1()
-                            .child(kv_row(&p, "软件包", &r.packages))
-                            .child(kv_row(&p, "Shell", &r.shell))
-                            .child(kv_row(&p, "字体", &r.fonts)),
+                            .child(hw_kv(&p, "软件包", &r.packages))
+                            .child(hw_kv(&p, "Shell", &r.shell))
+                            .child(hw_kv(&p, "字体", &r.fonts)),
                     )
                     .child(
                         div()
@@ -375,9 +375,9 @@ impl Render for HostInfoView {
                             .flex_col()
                             .gap(px(8.0))
                             .flex_1()
-                            .child(kv_row(&p, "终端", &r.terminal))
-                            .child(kv_row(&p, "终端字体", &r.terminal_font))
-                            .child(kv_row(&p, "区域", &r.locale)),
+                            .child(hw_kv(&p, "终端", &r.terminal))
+                            .child(hw_kv(&p, "终端字体", &r.terminal_font))
+                            .child(hw_kv(&p, "区域", &r.locale)),
                     ),
             );
 
