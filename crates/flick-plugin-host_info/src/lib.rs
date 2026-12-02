@@ -151,10 +151,7 @@ impl ActionHandler for HostInfoHandler {
         let report = SystemReport::collect();
         let mut params = BTreeMap::new();
         params.insert("report".to_string(), report.to_json().to_string());
-        let content = surface::fallback_surface(&report);
-        Ok(ActionOutcome::open_surface_with_params(
-            SURFACE_ID, content, params,
-        ))
+        Ok(ActionOutcome::open_surface_with_params(SURFACE_ID, params))
     }
 }
 
@@ -193,12 +190,7 @@ impl ActionHandler for IpHandler {
         let report = IpReport::collect_quick(IP_QUICK_BUDGET);
         let mut params = BTreeMap::new();
         params.insert("report".to_string(), report.to_json().to_string());
-        let content = surface::fallback_surface_ip(&report);
-        Ok(ActionOutcome::open_surface_with_params(
-            IP_SURFACE_ID,
-            content,
-            params,
-        ))
+        Ok(ActionOutcome::open_surface_with_params(IP_SURFACE_ID, params))
     }
 }
 
