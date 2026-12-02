@@ -1214,32 +1214,108 @@ fn disks() -> Vec<String> {
     out
 }
 
-/// 网卡列表（通过 lspci 探测）。
+/// 网卡列表：枚举 `/sys/class/net` 下的物理网卡，并用 udev 属性补齐厂商/型号。
+///
+/// 相比只看 `lspci`，此方式能覆盖 USB 外置网卡（USB 设备不出现在 PCI 总线上）。
+/// 输出形如 `Example Ethernet Adapter [USB] (eth1, example_driver, up)`。
 fn networks() -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(text) = run("lspci", &[]) {
-        for line in text.lines() {
-            let lower = line.to_lowercase();
-            if !(lower.contains("ethernet controller") || lower.contains("network controller")) {
-                continue;
+    let mut ifaces = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            ifaces.push(entry.file_name().to_string_lossy().to_string());
+        }
+    }
+    ifaces.sort();
+    for name in ifaces {
+        let base = Path::new("/sys/class/net").join(&name);
+        // 仅保留物理网卡（存在 device 链接），跳过 lo、容器/隧道等虚拟接口。
+        if !base.join("device").exists() {
+            continue;
+        }
+        let props = udev_properties(&base);
+        let bus = props.get("ID_BUS").cloned().unwrap_or_default();
+        let vendor = props
+            .get("ID_VENDOR_FROM_DATABASE")
+            .or_else(|| props.get("ID_VENDOR"))
+            .map(|s| s.replace('_', " "))
+            .unwrap_or_default();
+        let model = props
+            .get("ID_MODEL_FROM_DATABASE")
+            .or_else(|| props.get("ID_MODEL"))
+            .map(|s| s.replace('_', " "))
+            .unwrap_or_else(|| name.clone());
+        // 组装型号描述，避免厂商被重复拼接。
+        let mut desc = String::new();
+        if !vendor.is_empty() && !model.to_lowercase().starts_with(&vendor.to_lowercase()) {
+            desc.push_str(&vendor);
+            desc.push(' ');
+        }
+        desc.push_str(&model);
+        if !bus.is_empty() {
+            desc.push_str(&format!(" [{}]", bus.to_uppercase()));
+        }
+        // 括号内附接口名、驱动、链路状态与速率（仅运行时可读时才有速率）。
+        let mut meta = vec![name.clone()];
+        if let Some(driver) = driver_name(&base) {
+            meta.push(driver);
+        }
+        if let Some(state) = read_file(base.join("operstate")) {
+            if !state.is_empty() {
+                meta.push(state);
             }
-            let rest = line
-                .split_once("controller: ")
-                .map(|(_, r)| r.to_string())
-                .or_else(|| line.splitn(2, ": ").nth(1).map(|s| s.to_string()))
-                .unwrap_or_default();
-            let cleaned = rest
-                .replace("Intel Corporation ", "")
-                .replace("Advanced Micro Devices, Inc. ", "")
-                .replace("Realtek Semiconductor Co., Ltd. ", "")
-                .replace("Qualcomm Atheros ", "");
-            let cleaned = cleaned.trim().to_string();
-            if !cleaned.is_empty() && !out.contains(&cleaned) {
-                out.push(cleaned);
+        }
+        if let Some(speed) = read_file(base.join("speed")).and_then(|s| s.parse::<u64>().ok()) {
+            if speed > 0 {
+                meta.push(format!("{speed} Mb/s"));
+            }
+        }
+        out.push(format!("{desc} ({})", meta.join(", ")));
+    }
+    // 回退：极少数环境无法读取 sysfs 时，退回按 lspci 探测。
+    if out.is_empty() {
+        if let Some(text) = run("lspci", &[]) {
+            for line in text.lines() {
+                let lower = line.to_lowercase();
+                if !(lower.contains("ethernet controller")
+                    || lower.contains("network controller"))
+                {
+                    continue;
+                }
+                if let Some((_, rest)) = line.split_once("controller: ") {
+                    let cleaned = rest.trim();
+                    if !cleaned.is_empty() {
+                        out.push(cleaned.to_string());
+                    }
+                }
             }
         }
     }
     out
+}
+
+/// 通过 `udevadm info --query=property` 读取设备属性（键值对）。
+fn udev_properties(syspath: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let path = syspath.to_string_lossy().to_string();
+    if let Some(text) = run(
+        "udevadm",
+        &["info", "--query=property", "--path", path.as_str()],
+    ) {
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once('=') {
+                map.insert(key.to_string(), value.to_string());
+            }
+        }
+    }
+    map
+}
+
+/// 读取网卡绑定的内核驱动名（来自 `device/driver` 符号链接）。
+fn driver_name(base: &Path) -> Option<String> {
+    let link = fs::read_link(base.join("device").join("driver")).ok()?;
+    link.file_name()
+        .map(|s| s.to_string_lossy().to_string())
 }
 
 /// 从 EDID 字节中解析显示器型号名称（描述符 0xFC）。
