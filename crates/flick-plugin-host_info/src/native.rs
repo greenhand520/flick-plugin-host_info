@@ -1,0 +1,476 @@
+//! 主机信息原生自绘界面（基于 gpui-kit）。
+//!
+//! 采用现代扁平风格：三层布局，第一层三张大卡片（主机型号 / 系统信息 / 运行信息），
+//! 第二层软件信息，第三层硬件信息。初始主题由宿主样式推断（后续由宿主事件通知切换）。
+//! 所有配色以语义 token 形式集中定义，切换主题时整体重绘。
+
+use std::sync::Arc;
+
+use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
+use flick_ui::render::col;
+use gpui_kit::component::label::Label;
+use gpui_kit::*;
+
+use crate::report::SystemReport;
+use crate::{PLUGIN_ID, SURFACE_ID};
+
+/// 由 RGBA 四元组构成的颜色别名。
+type Rgba8 = (u8, u8, u8, u8);
+
+/// 语义配色面板（暗色 / 亮色两套）。
+#[derive(Clone, Copy)]
+struct Palette {
+    /// 页面背景。
+    bg: Rgba8,
+    /// 卡片背景。
+    card: Rgba8,
+    /// 主文本色。
+    text: Rgba8,
+    /// 次要文本色。
+    muted: Rgba8,
+    /// 边框色。
+    border: Rgba8,
+    /// 强调色。
+    accent: Rgba8,
+    /// 进度条轨道色。
+    track: Rgba8,
+    /// 成功 / 正向色。
+    success: Rgba8,
+    /// 警告色。
+    warning: Rgba8,
+}
+
+impl Palette {
+    /// 暗色主题。
+    fn dark() -> Self {
+        Self {
+            bg: (15, 17, 21, 255),
+            card: (26, 29, 36, 255),
+            text: (231, 234, 240, 255),
+            muted: (154, 163, 178, 255),
+            border: (42, 47, 58, 255),
+            accent: (76, 141, 255, 255),
+            track: (40, 46, 56, 255),
+            success: (52, 199, 123, 255),
+            warning: (245, 181, 68, 255),
+        }
+    }
+
+    /// 亮色主题。
+    fn light() -> Self {
+        Self {
+            bg: (244, 246, 250, 255),
+            card: (255, 255, 255, 255),
+            text: (30, 35, 48, 255),
+            muted: (107, 114, 128, 255),
+            border: (226, 231, 239, 255),
+            accent: (59, 130, 246, 255),
+            track: (232, 237, 245, 255),
+            success: (34, 169, 94, 255),
+            warning: (217, 145, 20, 255),
+        }
+    }
+}
+
+/// 创建一行文本。
+fn txt(s: impl Into<String>, size: f32, color: Rgba8) -> Label {
+    Label::new(s.into()).text_size(px(size)).text_color(col(color))
+}
+
+/// 标准卡片容器。
+fn card(p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(16.0))
+        .rounded(px(14.0))
+        .bg(col(p.card))
+        .border_1()
+        .border_color(col(p.border))
+}
+
+/// 一行「标签 - 值」。
+fn kv_row(p: &Palette, key: &str, value: &str) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .w_full()
+        .child(txt(key, 11.0, p.muted))
+        .child(txt(value, 12.0, p.text))
+        .into_any_element()
+}
+
+/// 矩形进度条。
+fn bar(p: &Palette, ratio: f32, color: Rgba8) -> AnyElement {
+    let r = ratio.clamp(0.0, 1.0);
+    div()
+        .h(px(8.0))
+        .w_full()
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .flex()
+        .bg(col(p.track))
+        .child(div().h_full().flex_basis(relative(r)).bg(col(color)))
+        .into_any_element()
+}
+
+/// 带说明文字和进度条的运行指标行。
+fn bar_row(p: &Palette, label: &str, hint: String, ratio: f32, color: Rgba8) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_between()
+                .w_full()
+                .child(txt(label, 11.0, p.muted))
+                .child(txt(hint, 11.0, p.muted)),
+        )
+        .child(bar(p, ratio, color))
+        .into_any_element()
+}
+
+/// 多值列表行（左标签，右侧逐行文本）。
+fn list_row(p: &Palette, key: &str, items: &[String]) -> AnyElement {
+    let mut col = div().flex().flex_col().gap(px(2.0)).flex_1();
+    if items.is_empty() {
+        col = col.child(txt("未知", 12.0, p.muted));
+    } else {
+        for it in items {
+            col = col.child(txt(it.clone(), 12.0, p.text));
+        }
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .justify_between()
+        .gap(px(16.0))
+        .w_full()
+        .child(div().flex_none().w(px(64.0)).child(txt(key, 11.0, p.muted)))
+        .child(col)
+        .into_any_element()
+}
+
+/// 硬件信息用的左对齐「标签 - 值」行（与 list_row 的键列宽度保持一致）。
+fn hw_kv(p: &Palette, key: &str, value: &str) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(16.0))
+        .w_full()
+        .child(div().flex_none().w(px(64.0)).child(txt(key, 11.0, p.muted)))
+        .child(div().flex_1().child(txt(value, 12.0, p.text)))
+        .into_any_element()
+}
+
+/// 把列表项追加为一行文本。
+fn push_list(out: &mut String, label: &str, items: &[String]) {
+    out.push_str(label);
+    out.push_str(": ");
+    if items.is_empty() {
+        out.push_str("未知");
+    } else {
+        out.push_str(&items.join(" | "));
+    }
+    out.push('\n');
+}
+
+/// 将完整信息拼装为纯文本，供「复制信息」按钮写入剪贴板。
+fn clipboard_text(r: &SystemReport) -> String {
+    let mut out = String::new();
+    // 第一层：主机 / 系统 / 运行
+    out.push_str(&format!("主机型号: {}\n", r.host_model));
+    if !r.hostname.is_empty() {
+        out.push_str(&format!("设备名称: {}\n", r.hostname));
+    }
+    if !r.board.is_empty() {
+        out.push_str(&format!("主板型号: {}\n", r.board));
+    }
+    if !r.firmware.is_empty() {
+        out.push_str(&format!("固件版本: {}\n", r.firmware));
+    }
+    out.push_str(&format!("操作系统: {} {}\n", r.os_name, r.os_version));
+    out.push_str(&format!("内核: {}\n", r.kernel));
+    out.push_str(&format!("架构: {}\n", r.arch));
+    out.push_str(&format!("桌面环境: {}\n", r.desktop));
+    out.push_str(&format!("窗口管理器: {}\n", r.wm));
+    out.push_str(&format!("运行时长: {}\n", r.uptime));
+    out.push_str(&format!(
+        "内存: {:.1}/{:.1} GB ({:.0}%)\n",
+        r.memory_used_gib, r.memory_total_gib, r.memory_percent
+    ));
+    out.push_str(&format!(
+        "Swap: {:.1}/{:.1} GB ({:.0}%)\n",
+        r.swap_used_gib, r.swap_total_gib, r.swap_percent
+    ));
+    if r.has_battery {
+        out.push_str(&format!(
+            "电池: {:.0}% · {}\n",
+            r.battery_percent, r.battery_status
+        ));
+    } else {
+        out.push_str("电池: 无电池 / 未检测到\n");
+    }
+
+    // 第二层：软件
+    out.push_str("\n[软件信息]\n");
+    out.push_str(&format!("软件包: {}\n", r.packages));
+    out.push_str(&format!("Shell: {}\n", r.shell));
+    out.push_str(&format!("字体: {}\n", r.fonts));
+    out.push_str(&format!("终端: {}\n", r.terminal));
+    out.push_str(&format!("终端字体: {}\n", r.terminal_font));
+    out.push_str(&format!("区域: {}\n", r.locale));
+
+    // 第三层：硬件
+    out.push_str("\n[硬件信息]\n");
+    out.push_str(&format!("处理器: {}\n", r.cpu));
+    out.push_str(&format!("内存: {}\n", r.memory_hw));
+    push_list(&mut out, "显卡", &r.gpus);
+    push_list(&mut out, "硬盘", &r.disks);
+    push_list(&mut out, "网卡", &r.networks);
+    push_list(&mut out, "显示器", &r.displays);
+    out
+}
+
+/// 主机信息原生视图。
+pub struct HostInfoView {
+    /// 打开面板时采样一次的信息快照。
+    report: SystemReport,
+    /// 当前是否为暗色主题。
+    dark: bool,
+    /// 是否已点击过「复制信息」按钮（用于切换按钮文案）。
+    copied: bool,
+}
+
+impl HostInfoView {
+    /// 构造视图。
+    fn new(report: SystemReport, dark: bool) -> Self {
+        Self {
+            report,
+            dark,
+            copied: false,
+        }
+    }
+}
+
+impl Render for HostInfoView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = if self.dark {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
+        let r = &self.report;
+
+        // 第一层：三张大卡片
+        let mut card_model = card(&p)
+            .flex_1()
+            .child(txt("主机型号", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(txt(r.host_model.clone(), 19.0, p.text).font_weight(FontWeight::BOLD));
+        if !r.hostname.is_empty() {
+            card_model = card_model.child(txt(format!("设备名称 {}", r.hostname), 11.0, p.muted));
+        }
+        if !r.board.is_empty() {
+            card_model = card_model.child(txt(format!("主板型号 {}", r.board), 11.0, p.muted));
+        }
+        if !r.firmware.is_empty() {
+            card_model = card_model.child(txt(format!("固件版本 {}", r.firmware), 11.0, p.muted));
+        }
+
+        let card_system = card(&p)
+            .flex_1()
+            .child(txt("系统信息", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(kv_row(
+                &p,
+                "操作系统",
+                &format!("{} {}", r.os_name, r.os_version),
+            ))
+            .child(kv_row(&p, "内核", &r.kernel))
+            .child(kv_row(&p, "架构", &r.arch))
+            .child(kv_row(&p, "桌面环境", &r.desktop))
+            .child(kv_row(&p, "窗口管理器", &r.wm));
+
+        let mut card_runtime = card(&p)
+            .flex_1()
+            .child(txt("运行信息", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(txt(r.uptime.clone(), 18.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(bar_row(
+                &p,
+                "内存",
+                format!(
+                    "{:.1}/{:.1} GB · {:.0}%",
+                    r.memory_used_gib, r.memory_total_gib, r.memory_percent
+                ),
+                (r.memory_percent / 100.0) as f32,
+                p.accent,
+            ))
+            .child(bar_row(
+                &p,
+                "Swap",
+                format!(
+                    "{:.1}/{:.1} GB · {:.0}%",
+                    r.swap_used_gib, r.swap_total_gib, r.swap_percent
+                ),
+                (r.swap_percent / 100.0) as f32,
+                p.success,
+            ));
+        if r.has_battery {
+            card_runtime = card_runtime.child(bar_row(
+                &p,
+                "电池",
+                format!("{:.0}% · {}", r.battery_percent, r.battery_status),
+                (r.battery_percent / 100.0) as f32,
+                p.warning,
+            ));
+        } else {
+            card_runtime = card_runtime.child(kv_row(&p, "电池", "无电池 / 未检测到"));
+        }
+
+        let layer1 = div()
+            .flex()
+            .flex_row()
+            .items_stretch()
+            .gap(px(12.0))
+            .w_full()
+            .child(card_model)
+            .child(card_system)
+            .child(card_runtime);
+
+        // 第二层：软件信息（两列）
+        let software = card(&p)
+            .w_full()
+            .child(txt("软件信息", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(24.0))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .flex_1()
+                            .child(kv_row(&p, "软件包", &r.packages))
+                            .child(kv_row(&p, "Shell", &r.shell))
+                            .child(kv_row(&p, "字体", &r.fonts)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .flex_1()
+                            .child(kv_row(&p, "终端", &r.terminal))
+                            .child(kv_row(&p, "终端字体", &r.terminal_font))
+                            .child(kv_row(&p, "区域", &r.locale)),
+                    ),
+            );
+
+        // 第三层：硬件信息
+        let mut hardware = card(&p)
+            .w_full()
+            .child(txt("硬件信息", 13.0, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(hw_kv(&p, "处理器", &r.cpu))
+            .child(hw_kv(&p, "内存", &r.memory_hw))
+            .child(list_row(&p, "显卡", &r.gpus))
+            .child(list_row(&p, "硬盘", &r.disks))
+            .child(list_row(&p, "网卡", &r.networks))
+            .child(list_row(&p, "显示器", &r.displays));
+        // 保证至少有内容（避免未使用 mut 警告在空分支时的死代码）。
+        hardware = hardware.child(div().h(px(0.0)));
+
+        // 底部「复制信息」按钮：把全部信息以纯文本写入系统剪贴板。
+        let footer = div()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .w_full()
+            .child(
+                div()
+                    .id("host-copy-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(col(p.accent))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(txt(
+                        if self.copied { "已复制 ✓" } else { "复制信息" },
+                        12.0,
+                        (255, 255, 255, 255),
+                    ))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            let text = clipboard_text(&this.report);
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            this.copied = true;
+                            cx.notify();
+                        }),
+                    ),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .w_full()
+            .p(px(6.0))
+            .bg(col(p.bg))
+            .child(layer1)
+            .child(software)
+            .child(hardware)
+            .child(footer)
+    }
+}
+
+/// 原生视图工厂：从 Surface 参数还原信息快照并创建视图。
+pub struct HostInfoFactory;
+
+impl NativeSurfaceFactory for HostInfoFactory {
+    fn create(&self, init: NativeSurfaceInit<'_>, cx: &mut App) -> NativeSurface {
+        // 从参数中读取序列化后的报告；缺失时采集一次作为兜底。
+        let report = init
+            .params
+            .get("report")
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .map(|v| SystemReport::from_json(&v))
+            .unwrap_or_else(SystemReport::collect);
+
+        // 以宿主面板背景的亮度推断初始主题，随后用户可手动切换。
+        let (r0, g0, b0, _) = init.style.panel_bg;
+        let lum = (0.299 * r0 as f32 + 0.587 * g0 as f32 + 0.114 * b0 as f32) / 255.0;
+        let dark = lum < 0.5;
+
+        let entity = cx.new(|_cx| HostInfoView::new(report, dark));
+        NativeSurface {
+            view: entity.into(),
+            push_search: None,
+        }
+    }
+}
+
+/// 向宿主注册本插件的原生视图工厂。
+pub fn native_factories() -> Vec<(String, String, Arc<dyn NativeSurfaceFactory>)> {
+    vec![(
+        PLUGIN_ID.to_string(),
+        SURFACE_ID.to_string(),
+        Arc::new(HostInfoFactory),
+    )]
+}

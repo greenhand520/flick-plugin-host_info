@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/flick-plugin-host_info"]
+resolver = "2"

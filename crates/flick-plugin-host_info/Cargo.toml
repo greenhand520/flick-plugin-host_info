@@ -1,0 +1,20 @@
+[package]
+name = "flick-plugin-host_info"
+version = "0.1.0"
+edition = "2021"
+description = "Flick 主机信息插件（外部 Rust 插件，原生 GPUI 自绘界面）"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1"
+serde_json = "1"
+# 开发阶段使用相对路径依赖主仓库本地 crate（插件仓库位于 flick/plugins/ 下时生效），
+# 可使用：
+#   flick-plugin = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
+#   flick-domain = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
+#   flick-ui = { git = "https://github.com/greenhand520/flick.git", branch = "main", features = ["gpui"] }
+flick-plugin = { path = "../../../../crates/flick-plugin" }
+flick-domain = { path = "../../../../crates/flick-domain" }
+# 原生自绘界面所需的 UI 契约与 GPUI 组件库。
+flick-ui = { path = "../../../../crates/flick-ui", features = ["gpui"] }
+gpui-kit = "0.11"

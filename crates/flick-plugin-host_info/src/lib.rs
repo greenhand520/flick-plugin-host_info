@@ -1,0 +1,148 @@
+//! Flick 主机信息插件（外部 Rust 插件）。
+//!
+//! 采集完整的主机软硬件信息，并以自绘原生界面（`native.rs`）分三层展示：
+//! 主机型号 / 系统信息 / 运行信息 → 软件信息 → 硬件信息，支持暗色 / 亮色主题切换。
+//! 同时提供声明式 Surface 回退内容（`surface.rs`），保证在任何宿主上都有结果。
+
+mod native;
+mod report;
+mod surface;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use flick_domain::{
+    ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
+    InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest, PluginProfile,
+    SurfaceKind, SurfacePlacement, UiSurfaceDecl,
+};
+use flick_plugin::{ActionHandler, ActionSpec, Plugin};
+
+use crate::report::SystemReport;
+
+/// 插件 id。
+pub const PLUGIN_ID: &str = "flick.plugin.host_info";
+
+/// 主界面 Surface id。
+pub const SURFACE_ID: &str = "info";
+
+/// 主机信息动作 id（必须带插件 id 前缀）。
+pub const HOST_INFO_ACTION_ID: &str = "flick.plugin.host_info.info";
+
+// 转出给生成代码使用的原生视图工厂注册函数。
+pub use native::native_factories;
+
+/// 主机信息动作处理器。
+pub struct HostInfoHandler;
+
+#[async_trait::async_trait]
+impl ActionHandler for HostInfoHandler {
+    async fn invoke(
+        &self,
+        request: ActionRequest,
+        _ctx: PluginContext,
+    ) -> Result<ActionOutcome, ActionError> {
+        // 本动作不接受任何输入。
+        if !matches!(request.input.kind, InputType::None) {
+            return Err(ActionError::InvalidInput {
+                // 错误信息使用英文，便于日志检索。
+                message: "host_info action does not accept input".into(),
+            });
+        }
+        // 采集一次快照，序列化后经 Surface 参数交给原生视图。
+        let report = SystemReport::collect();
+        let mut params = BTreeMap::new();
+        params.insert("report".to_string(), report.to_json().to_string());
+        let content = surface::fallback_surface(&report);
+        Ok(ActionOutcome::open_surface_with_params(
+            SURFACE_ID, content, params,
+        ))
+    }
+}
+
+/// 主机信息动作描述符。
+pub fn host_info_descriptor() -> ActionDescriptor {
+    let mut descriptor = ActionDescriptor::new(
+        ActionId::from_static(HOST_INFO_ACTION_ID),
+        "系统信息",
+        vec!["host".into(), "系统信息".into(), "sysinfo".into()],
+        ConcurrencyPolicy::Parallel,
+    );
+    descriptor.supported_inputs = vec![InputType::None];
+    descriptor.output_types = vec![OutputType::Surface];
+    descriptor
+}
+
+/// 插件本体。
+pub struct HostInfoPlugin;
+
+impl Plugin for HostInfoPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: PLUGIN_ID.into(),
+            name: "主机信息".into(),
+            author: "flick".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            kind: PluginKind::ExtRust,
+            icon: None,
+            keywords: vec![
+                "host".into(),
+                "系统信息".into(),
+                "sysinfo".into(),
+                "fastfetch".into(),
+            ],
+            profile: PluginProfile {
+                description: "以自绘原生界面展示主机软硬件信息，支持暗色 / 亮色主题切换。".into(),
+                ..Default::default()
+            },
+            permissions: vec![],
+            plugin_dependencies: vec![],
+            settings: vec![],
+            surfaces: vec![UiSurfaceDecl {
+                id: SURFACE_ID.into(),
+                title: "系统信息".into(),
+                kind: SurfaceKind::Panel,
+                default_placement: SurfacePlacement::BelowSearchBox,
+            }],
+            supported_os: vec![OperatingSystem::Linux],
+            supported_architectures: vec![],
+            needs_search: false,
+            capabilities: vec![],
+            capability_dependencies: vec![],
+        }
+    }
+
+    fn actions(&self) -> Vec<ActionSpec> {
+        vec![ActionSpec {
+            descriptor: host_info_descriptor(),
+            handler: Arc::new(HostInfoHandler),
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_declares_namespaced_action_and_surface() {
+        let manifest = HostInfoPlugin.manifest();
+        assert_eq!(manifest.id, PLUGIN_ID);
+        assert_eq!(manifest.surfaces.len(), 1);
+        assert_eq!(manifest.surfaces[0].id, SURFACE_ID);
+        let actions = HostInfoPlugin.actions();
+        assert_eq!(actions.len(), 1);
+        assert!(actions[0]
+            .descriptor
+            .id
+            .as_str()
+            .starts_with(&format!("{PLUGIN_ID}.")));
+    }
+
+    #[test]
+    fn fallback_surface_has_three_layers() {
+        let report = SystemReport::default();
+        let content = surface::fallback_surface(&report);
+        assert_eq!(content.body.len(), 3);
+    }
+}
