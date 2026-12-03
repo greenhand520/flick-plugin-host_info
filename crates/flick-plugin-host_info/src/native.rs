@@ -9,7 +9,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flick_domain::ThemeMode;
 use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use flick_ui::render::col;
 use gpui_kit::component::label::Label;
@@ -57,35 +56,23 @@ struct Palette {
 }
 
 impl Palette {
-    /// 暗色主题。
-    fn dark() -> Self {
+    /// 从宿主完整主题快照生成语义色板。
+    fn from_snapshot(snapshot: &flick_domain::theme::ThemeSnapshot) -> Self {
+        let palette = snapshot.palette();
+        let color = |value: flick_domain::theme::ThemeColor| (value.r, value.g, value.b, value.a);
         Self {
-            bg: (28, 28, 31, 255),
-            card: (26, 29, 36, 255),
-            text: (231, 234, 240, 255),
-            muted: (154, 163, 178, 255),
-            border: (42, 47, 58, 255),
-            accent: (76, 141, 255, 255),
-            track: (40, 46, 56, 255),
-            success: (52, 199, 123, 255),
-            warning: (245, 181, 68, 255),
+            bg: color(palette.panel_bg),
+            card: color(palette.surface),
+            text: color(palette.text),
+            muted: color(palette.text_muted),
+            border: color(palette.border),
+            accent: color(palette.accent),
+            track: color(palette.border),
+            success: color(palette.success),
+            warning: color(palette.warning),
         }
     }
 
-    /// 亮色主题。
-    fn light() -> Self {
-        Self {
-            bg: (244, 246, 250, 255),
-            card: (255, 255, 255, 255),
-            text: (30, 35, 48, 255),
-            muted: (107, 114, 128, 255),
-            border: (226, 231, 239, 255),
-            accent: (59, 130, 246, 255),
-            track: (232, 237, 245, 255),
-            success: (34, 169, 94, 255),
-            warning: (217, 145, 20, 255),
-        }
-    }
 }
 
 /// 创建一行文本。
@@ -264,8 +251,8 @@ fn clipboard_text(r: &SystemReport) -> String {
 pub struct HostInfoView {
     /// 打开面板时采样一次的信息快照。
     report: SystemReport,
-    /// 当前是否为暗色主题。
-    dark: bool,
+    /// 当前配色（由宿主完整主题快照映射）。
+    palette: Palette,
     /// 是否已点击过底部「复制信息」按钮（用于切换按钮文案）。
     copied: bool,
     /// 首份快照是否仍在后台采集中（导航进入时没有预置快照）。
@@ -280,14 +267,14 @@ impl HostInfoView {
     /// 构造视图。
     fn new(
         report: SystemReport,
-        dark: bool,
+        palette: Palette,
         loading: bool,
         navigate: NavigateFn,
         came_from: Option<String>,
     ) -> Self {
         Self {
             report,
-            dark,
+            palette,
             copied: false,
             loading,
             navigate,
@@ -295,9 +282,9 @@ impl HostInfoView {
         }
     }
 
-    /// 切换主题（宿主主题变化时由 `apply_theme` 回调调用）。
-    fn set_dark(&mut self, dark: bool) {
-        self.dark = dark;
+    /// 切换主题（宿主主题变化时由 `apply_theme_snapshot` 回调调用）。
+    fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
     }
 
     /// 后台采集完成后回填快照。
@@ -310,11 +297,7 @@ impl HostInfoView {
 
 impl Render for HostInfoView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = if self.dark {
-            Palette::dark()
-        } else {
-            Palette::light()
-        };
+        let p = self.palette;
         // 首份快照还在后台采集：先给出占位，避免闪出一屏空白卡片。
         if self.loading {
             return div()
@@ -559,12 +542,12 @@ impl NativeSurfaceFactory for HostInfoFactory {
         let loading = parsed.is_none();
         let report = parsed.unwrap_or_default();
 
-        // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
-        let dark = matches!(init.theme, ThemeMode::Dark);
+        // 启动时按宿主完整主题快照决定初始配色；运行中由 `apply_theme_snapshot` 跟随切换。
+        let palette = Palette::from_snapshot(init.theme_snapshot);
         let navigate = init.host.navigate.clone();
         let came_from = init.from_surface_id.map(str::to_string);
 
-        let entity = cx.new(|_cx| HostInfoView::new(report, dark, loading, navigate, came_from));
+        let entity = cx.new(|_cx| HostInfoView::new(report, palette, loading, navigate, came_from));
 
         // 没有预置快照时在后台采集一次再回填（采集约 200ms，不能阻塞 UI 线程）。
         if loading {
@@ -584,10 +567,10 @@ impl NativeSurfaceFactory for HostInfoFactory {
         let weak = entity.downgrade();
         let mut surface = NativeSurface::new(entity.into(), None);
         // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
-        surface.apply_theme = Some(Box::new(move |cx, theme, _style| {
-            let dark = matches!(theme, ThemeMode::Dark);
+        surface.apply_theme_snapshot = Some(Box::new(move |cx, theme, _style| {
+            let palette = Palette::from_snapshot(theme);
             let _ = weak.update(cx, |this, cx| {
-                this.set_dark(dark);
+                this.set_palette(palette);
                 cx.notify();
             });
         }));
@@ -757,8 +740,8 @@ fn ip_card_head(
 pub struct IpView {
     /// 打开面板时采样一次的信息快照。
     report: IpReport,
-    /// 当前是否为暗色主题。
-    dark: bool,
+    /// 当前配色（由宿主完整主题快照映射）。
+    palette: Palette,
     /// 是否已点击过底部「复制信息」按钮（用于切换按钮文案）。
     copied: bool,
     /// 最近一次复制的是哪个卡片 IP（0=内网，1=公网，2=国外）。
@@ -773,13 +756,13 @@ impl IpView {
     /// 构造视图。
     fn new(
         report: IpReport,
-        dark: bool,
+        palette: Palette,
         navigate: NavigateFn,
         came_from: Option<String>,
     ) -> Self {
         Self {
             report,
-            dark,
+            palette,
             copied: false,
             copied_ip: None,
             navigate,
@@ -787,9 +770,9 @@ impl IpView {
         }
     }
 
-    /// 切换主题（宿主主题变化时由 `apply_theme` 回调调用）。
-    fn set_dark(&mut self, dark: bool) {
-        self.dark = dark;
+    /// 切换主题（宿主主题变化时由 `apply_theme_snapshot` 回调调用）。
+    fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
     }
 
     /// 后台采集完成后替换快照（调用方负责触发重绘）。
@@ -807,11 +790,7 @@ impl IpView {
 
 impl Render for IpView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = if self.dark {
-            Palette::dark()
-        } else {
-            Palette::light()
-        };
+        let p = self.palette;
         let r = &self.report;
 
         // 网络地理信息仍在后台补齐时，用「查询中…」占位而不是展示空值。
@@ -1009,14 +988,14 @@ impl NativeSurfaceFactory for IpFactory {
             .map(|v| IpReport::from_json(&v))
             .unwrap_or_else(|| IpReport::collect_quick(Duration::ZERO));
 
-        // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
-        let dark = matches!(init.theme, ThemeMode::Dark);
+        // 启动时按宿主完整主题快照决定初始配色；运行中由 `apply_theme_snapshot` 跟随切换。
+        let palette = Palette::from_snapshot(init.theme_snapshot);
         let navigate = init.host.navigate.clone();
         let came_from = init.from_surface_id.map(str::to_string);
 
         // 首屏快照仍缺网络地理信息时，在后台跑一次完整采集，完成后原地刷新。
         let needs_backfill = report.pending;
-        let entity = cx.new(|_cx| IpView::new(report, dark, navigate, came_from));
+        let entity = cx.new(|_cx| IpView::new(report, palette, navigate, came_from));
         if needs_backfill {
             let weak = entity.downgrade();
             cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1036,10 +1015,10 @@ impl NativeSurfaceFactory for IpFactory {
         let weak = entity.downgrade();
         let mut surface = NativeSurface::new(entity.into(), None);
         // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
-        surface.apply_theme = Some(Box::new(move |cx, theme, _style| {
-            let dark = matches!(theme, ThemeMode::Dark);
+        surface.apply_theme_snapshot = Some(Box::new(move |cx, theme, _style| {
+            let palette = Palette::from_snapshot(theme);
             let _ = weak.update(cx, |this, cx| {
-                this.set_dark(dark);
+                this.set_palette(palette);
                 cx.notify();
             });
         }));
@@ -1070,6 +1049,15 @@ mod nav_visibility_tests {
     #[test]
     fn hides_button_when_navigated_from_target() {
         assert!(!nav_visible(Some("flick.plugin.host_info.ip"), "flick.plugin.host_info.ip"));
+    }
+
+    #[test]
+    fn palette_maps_snapshot_semantic_colors() {
+        let snapshot = flick_domain::theme::ThemeSnapshot::builtin(flick_domain::ThemeMode::Dark);
+        let palette = super::Palette::from_snapshot(&snapshot);
+        assert_eq!(palette.bg, (28, 28, 31, 255));
+        assert_eq!(palette.card, (46, 46, 50, 255));
+        assert_eq!(palette.accent, (76, 141, 255, 255));
     }
 
     #[test]
