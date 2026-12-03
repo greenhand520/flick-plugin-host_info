@@ -72,7 +72,6 @@ impl Palette {
             warning: color(palette.warning),
         }
     }
-
 }
 
 /// 创建一行文本。
@@ -1048,7 +1047,10 @@ mod nav_visibility_tests {
 
     #[test]
     fn hides_button_when_navigated_from_target() {
-        assert!(!nav_visible(Some("flick.plugin.host_info.ip"), "flick.plugin.host_info.ip"));
+        assert!(!nav_visible(
+            Some("flick.plugin.host_info.ip"),
+            "flick.plugin.host_info.ip"
+        ));
     }
 
     #[test]

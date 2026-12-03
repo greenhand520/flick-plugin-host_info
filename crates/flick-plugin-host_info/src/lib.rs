@@ -17,10 +17,11 @@ use std::time::Duration;
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
     InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest,
-    PluginProfile, SurfaceContent, SurfaceEventKind, SurfaceKind, SurfacePlacement,
-    UiSurfaceDecl,
+    PluginProfile, SurfaceContent, SurfaceEventKind, SurfaceKind, SurfacePlacement, UiSurfaceDecl,
 };
-use flick_plugin::{ActionHandler, ActionSpec, Plugin, SurfaceError, SurfaceHandler, SurfaceSession};
+use flick_plugin::{
+    ActionHandler, ActionSpec, Plugin, SurfaceError, SurfaceHandler, SurfaceSession,
+};
 
 use crate::ip::IpReport;
 use crate::report::SystemReport;
@@ -190,7 +191,10 @@ impl ActionHandler for IpHandler {
         let report = IpReport::collect_quick(IP_QUICK_BUDGET);
         let mut params = BTreeMap::new();
         params.insert("report".to_string(), report.to_json().to_string());
-        Ok(ActionOutcome::open_surface_with_params(IP_SURFACE_ID, params))
+        Ok(ActionOutcome::open_surface_with_params(
+            IP_SURFACE_ID,
+            params,
+        ))
     }
 }
 
