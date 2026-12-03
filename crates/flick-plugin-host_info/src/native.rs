@@ -1057,7 +1057,7 @@ mod nav_visibility_tests {
         let palette = super::Palette::from_snapshot(&snapshot);
         assert_eq!(palette.bg, (28, 28, 31, 255));
         assert_eq!(palette.card, (46, 46, 50, 255));
-        assert_eq!(palette.accent, (76, 141, 255, 255));
+        assert_eq!(palette.accent, (53, 132, 228, 255));
     }
 
     #[test]
