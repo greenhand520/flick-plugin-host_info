@@ -60,7 +60,7 @@ impl Palette {
     /// 暗色主题。
     fn dark() -> Self {
         Self {
-            bg: (15, 17, 21, 255),
+            bg: (28, 28, 31, 255),
             card: (26, 29, 36, 255),
             text: (231, 234, 240, 255),
             muted: (154, 163, 178, 255),
@@ -102,7 +102,7 @@ fn card(p: &Palette) -> Div {
         .flex_col()
         .gap(px(10.0))
         .p(px(16.0))
-        .rounded(px(14.0))
+        .rounded(px(13.0))
         .bg(col(p.card))
         .border_1()
         .border_color(col(p.border))
@@ -322,6 +322,8 @@ impl Render for HostInfoView {
                 .flex_col()
                 .w_full()
                 .p(px(6.0))
+                .rounded(px(13.0))
+                .overflow_hidden()
                 .bg(col(p.bg))
                 .child(
                     card(&p)
@@ -532,6 +534,8 @@ impl Render for HostInfoView {
             .gap(px(14.0))
             .w_full()
             .p(px(6.0))
+            .rounded(px(13.0))
+            .overflow_hidden()
             .bg(col(p.bg))
             .child(layer1)
             .child(software)
@@ -982,6 +986,8 @@ impl Render for IpView {
             .gap(px(14.0))
             .w_full()
             .p(px(6.0))
+            .rounded(px(13.0))
+            .overflow_hidden()
             .bg(col(p.bg))
             .child(layer1)
             .child(iface_card)
