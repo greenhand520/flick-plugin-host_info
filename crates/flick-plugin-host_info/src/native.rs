@@ -25,6 +25,14 @@ type Rgba8 = (u8, u8, u8, u8);
 /// 宿主注入的 Surface 跳转回调（与 `NativeSurfaceHost::navigate` 签名一致）。
 type NavigateFn = Rc<dyn Fn(&mut App, &str, &str, BTreeMap<String, String>)>;
 
+/// 判断是否应显示「跳到目标 Surface」的按钮。
+///
+/// 当本 Surface 就是从目标 Surface 跳转而来时隐藏按钮，避免 A→B→A 死循环；
+/// 顶层打开或来自其它 Surface 时保持显示。
+fn nav_visible(came_from: Option<&str>, target_surface_id: &str) -> bool {
+    came_from != Some(target_surface_id)
+}
+
 /// 语义配色面板（暗色 / 亮色两套）。
 #[derive(Clone, Copy)]
 struct Palette {
@@ -264,6 +272,8 @@ pub struct HostInfoView {
     loading: bool,
     /// 宿主注入的跳转入口，用于切换到「IP 信息」Surface。
     navigate: NavigateFn,
+    /// 本视图由哪个 Surface 打开；用于隐藏回跳按钮。
+    came_from: Option<String>,
 }
 
 impl HostInfoView {
@@ -273,6 +283,7 @@ impl HostInfoView {
         dark: bool,
         loading: bool,
         navigate: NavigateFn,
+        came_from: Option<String>,
     ) -> Self {
         Self {
             report,
@@ -280,6 +291,7 @@ impl HostInfoView {
             copied: false,
             loading,
             navigate,
+            came_from,
         }
     }
 
@@ -440,7 +452,7 @@ impl Render for HostInfoView {
         hardware = hardware.child(div().h(px(0.0)));
 
         // 「IP 信息」跳转按钮：放在「复制信息」之前，通过宿主导航能力切换 Surface。
-        let to_ip = div()
+        let ip_button = div()
             .id("host-nav-ip")
             .flex()
             .flex_row()
@@ -465,6 +477,12 @@ impl Render for HostInfoView {
                     navigate(cx, PLUGIN_ID, IP_SURFACE_ID, params);
                 }),
             );
+
+        let to_ip = if nav_visible(self.came_from.as_deref(), IP_SURFACE_ID) {
+            ip_button
+        } else {
+            div().id("host-nav-ip-hidden")
+        };
 
         // 底部「复制信息」按钮：把全部信息以纯文本写入系统剪贴板。
         let footer = div()
@@ -540,8 +558,9 @@ impl NativeSurfaceFactory for HostInfoFactory {
         // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
         let dark = matches!(init.theme, ThemeMode::Dark);
         let navigate = init.host.navigate.clone();
+        let came_from = init.from_surface_id.map(str::to_string);
 
-        let entity = cx.new(|_cx| HostInfoView::new(report, dark, loading, navigate));
+        let entity = cx.new(|_cx| HostInfoView::new(report, dark, loading, navigate, came_from));
 
         // 没有预置快照时在后台采集一次再回填（采集约 200ms，不能阻塞 UI 线程）。
         if loading {
@@ -742,6 +761,8 @@ pub struct IpView {
     copied_ip: Option<u8>,
     /// 宿主注入的跳转入口，用于切换到「系统信息」Surface。
     navigate: NavigateFn,
+    /// 本视图由哪个 Surface 打开；用于隐藏回跳按钮。
+    came_from: Option<String>,
 }
 
 impl IpView {
@@ -750,6 +771,7 @@ impl IpView {
         report: IpReport,
         dark: bool,
         navigate: NavigateFn,
+        came_from: Option<String>,
     ) -> Self {
         Self {
             report,
@@ -757,6 +779,7 @@ impl IpView {
             copied: false,
             copied_ip: None,
             navigate,
+            came_from,
         }
     }
 
@@ -878,7 +901,7 @@ impl Render for IpView {
         }
 
         // 「系统信息」跳转按钮：放在「复制信息」之前，通过宿主导航能力切换 Surface。
-        let to_host = div()
+        let host_button = div()
             .id("ip-nav-host")
             .flex()
             .flex_row()
@@ -903,6 +926,12 @@ impl Render for IpView {
                     navigate(cx, PLUGIN_ID, SURFACE_ID, params);
                 }),
             );
+
+        let to_host = if nav_visible(self.came_from.as_deref(), SURFACE_ID) {
+            host_button
+        } else {
+            div().id("ip-nav-host-hidden")
+        };
 
         // 底部「复制信息」按钮。
         let footer = div()
@@ -977,10 +1006,11 @@ impl NativeSurfaceFactory for IpFactory {
         // 启动时按宿主主题决定初始配色；运行中由 `apply_theme` 回调跟随切换。
         let dark = matches!(init.theme, ThemeMode::Dark);
         let navigate = init.host.navigate.clone();
+        let came_from = init.from_surface_id.map(str::to_string);
 
         // 首屏快照仍缺网络地理信息时，在后台跑一次完整采集，完成后原地刷新。
         let needs_backfill = report.pending;
-        let entity = cx.new(|_cx| IpView::new(report, dark, navigate));
+        let entity = cx.new(|_cx| IpView::new(report, dark, navigate, came_from));
         if needs_backfill {
             let weak = entity.downgrade();
             cx.spawn(async move |cx: &mut AsyncApp| {
@@ -1025,4 +1055,23 @@ pub fn native_factories() -> Vec<(String, String, Arc<dyn NativeSurfaceFactory>)
             Arc::new(IpFactory),
         ),
     ]
+}
+
+#[cfg(test)]
+mod nav_visibility_tests {
+    use super::nav_visible;
+
+    #[test]
+    fn hides_button_when_navigated_from_target() {
+        assert!(!nav_visible(Some("flick.plugin.host_info.ip"), "flick.plugin.host_info.ip"));
+    }
+
+    #[test]
+    fn shows_button_for_top_level_or_other_origin() {
+        assert!(nav_visible(None, "flick.plugin.host_info.ip"));
+        assert!(nav_visible(
+            Some("flick.plugin.host_info"),
+            "flick.plugin.host_info.ip"
+        ));
+    }
 }
