@@ -10,8 +10,8 @@ mod platform;
 mod report;
 mod surface;
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use flick_domain::{
@@ -55,6 +55,65 @@ pub(crate) fn collect_full_ip() -> IpReport {
 // 转出给生成代码使用的原生视图工厂注册函数。
 pub use native::native_factories;
 
+/// 打开 Surface 时携带的进程内快照 token。
+///
+/// 动作处理器与 Surface 处理器 / 原生视图运行在同一进程内，直接通过该 token
+/// 取回采集结果即可，不经过任何序列化。
+pub const REPORT_TOKEN_PARAM: &str = "report_token";
+
+/// 进程内快照最多保留条数（只缓存最近几次打开的结果，避免无限增长）。
+const SNAPSHOT_CAPACITY: usize = 8;
+
+/// 系统信息快照缓存：token → 采集结果。
+static SYSTEM_REPORTS: Mutex<VecDeque<(String, Arc<SystemReport>)>> = Mutex::new(VecDeque::new());
+
+/// IP 信息快照缓存：token → 采集结果。
+static IP_REPORTS: Mutex<VecDeque<(String, Arc<IpReport>)>> = Mutex::new(VecDeque::new());
+
+/// 写入一条快照；同 token 覆盖，超出容量时丢弃最旧一条。
+fn store_snapshot<T>(slot: &Mutex<VecDeque<(String, Arc<T>)>>, token: String, value: Arc<T>) {
+    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.retain(|(key, _)| key != &token);
+    guard.push_back((token, value));
+    while guard.len() > SNAPSHOT_CAPACITY {
+        guard.pop_front();
+    }
+}
+
+/// 按 token 读取快照；不存在时返回 `None`。
+fn load_snapshot<T>(
+    slot: &Mutex<VecDeque<(String, Arc<T>)>>,
+    token: Option<&str>,
+) -> Option<Arc<T>> {
+    let token = token?;
+    let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .iter()
+        .rev()
+        .find(|(key, _)| key == token)
+        .map(|(_, value)| Arc::clone(value))
+}
+
+/// 缓存系统信息快照。
+pub(crate) fn store_system_report(token: String, report: Arc<SystemReport>) {
+    store_snapshot(&SYSTEM_REPORTS, token, report);
+}
+
+/// 读取系统信息快照。
+pub(crate) fn system_report(token: Option<&str>) -> Option<Arc<SystemReport>> {
+    load_snapshot(&SYSTEM_REPORTS, token)
+}
+
+/// 缓存 IP 信息快照。
+pub(crate) fn store_ip_report(token: String, report: Arc<IpReport>) {
+    store_snapshot(&IP_REPORTS, token, report);
+}
+
+/// 读取 IP 信息快照。
+pub(crate) fn ip_report(token: Option<&str>) -> Option<Arc<IpReport>> {
+    load_snapshot(&IP_REPORTS, token)
+}
+
 /// 原生视图导航到另一个 Surface 时附带的标记参数。
 ///
 /// 带该标记说明目标 Surface 的首帧由原生视图自行在后台异步采集，
@@ -89,23 +148,26 @@ pub struct HostInfoSurfaceHandler;
 impl HostInfoSurfaceHandler {
     /// 按 Surface id 与打开参数生成声明式回退内容。
     ///
-    /// `params["report"]` 是打开 Surface 时附带的快照 JSON；导航进入时通常没有：
+    /// `params["report_token"]` 指向进程内缓存的采集结果；导航进入时通常没有 token：
     /// 走 [`navigation_skeleton`] 返回与真实界面同结构的骨架（仅供宿主估算高度，
     /// 原生视图自理首帧）。声明式宿主不会导航，故其无快照分支现场采集一次。
     fn content(surface_id: &str, params: &BTreeMap<String, String>) -> SurfaceContent {
-        let raw = params.get("report");
+        let token = params.get(REPORT_TOKEN_PARAM).map(String::as_str);
         if surface_id == IP_SURFACE_ID {
-            match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
-                Some(value) => surface::fallback_surface_ip(&IpReport::from_json(&value)),
-                None if params.contains_key(NATIVE_VIEW_PARAM) => navigation_skeleton(surface_id),
-                None => surface::fallback_surface_ip(&IpReport::collect_quick(IP_QUICK_BUDGET)),
+            if let Some(report) = ip_report(token) {
+                return surface::fallback_surface_ip(&report);
             }
+            if params.contains_key(NATIVE_VIEW_PARAM) {
+                navigation_skeleton(surface_id)
+            } else {
+                surface::fallback_surface_ip(&IpReport::collect_quick(IP_QUICK_BUDGET))
+            }
+        } else if let Some(report) = system_report(token) {
+            surface::fallback_surface(&report)
+        } else if params.contains_key(NATIVE_VIEW_PARAM) {
+            navigation_skeleton(surface_id)
         } else {
-            match raw.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok()) {
-                Some(value) => surface::fallback_surface(&SystemReport::from_json(&value)),
-                None if params.contains_key(NATIVE_VIEW_PARAM) => navigation_skeleton(surface_id),
-                None => surface::fallback_surface(&SystemReport::collect()),
-            }
+            surface::fallback_surface(&SystemReport::collect())
         }
     }
 }
@@ -148,10 +210,11 @@ impl ActionHandler for HostInfoHandler {
                 message: "host_info action does not accept input".into(),
             });
         }
-        // 采集一次快照，序列化后经 Surface 参数交给原生视图。
-        let report = SystemReport::collect();
+        // 采集一次快照，放进进程内缓存，Surface 参数只带 token（不做 JSON 往返）。
+        let token = request.invocation_id.to_string();
+        store_system_report(token.clone(), Arc::new(SystemReport::collect()));
         let mut params = BTreeMap::new();
-        params.insert("report".to_string(), report.to_json().to_string());
+        params.insert(REPORT_TOKEN_PARAM.to_string(), token);
         Ok(ActionOutcome::open_surface_with_params(SURFACE_ID, params))
     }
 }
@@ -187,10 +250,14 @@ impl ActionHandler for IpHandler {
             });
         }
         // 首屏只做短预算采集，网络信息缺失时由原生视图在后台补齐，
-        // 保证点击后立即弹出 Surface。
-        let report = IpReport::collect_quick(IP_QUICK_BUDGET);
+        // 保证点击后立即弹出 Surface；结果放进进程内缓存，参数只带 token。
+        let token = request.invocation_id.to_string();
+        store_ip_report(
+            token.clone(),
+            Arc::new(IpReport::collect_quick(IP_QUICK_BUDGET)),
+        );
         let mut params = BTreeMap::new();
-        params.insert("report".to_string(), report.to_json().to_string());
+        params.insert(REPORT_TOKEN_PARAM.to_string(), token);
         Ok(ActionOutcome::open_surface_with_params(
             IP_SURFACE_ID,
             params,
@@ -332,21 +399,21 @@ mod tests {
     }
 
     #[test]
-    fn pending_flag_roundtrips_through_json() {
-        // `pending` 必须能经 Surface 参数完整往返，否则原生视图无法判断占位状态。
+    fn pending_flag_survives_token_snapshot() {
+        // `pending` 必须能随进程内缓存完整传递，否则原生视图无法判断占位状态。
         let pending = IpReport {
             pending: true,
             ..IpReport::default()
         };
-        assert!(IpReport::from_json(&pending.to_json()).pending);
+        store_ip_report("pending-token".into(), Arc::new(pending));
+        assert!(ip_report(Some("pending-token")).unwrap().pending);
         let done = IpReport {
             pending: false,
             ..IpReport::default()
         };
-        assert!(!IpReport::from_json(&done.to_json()).pending);
-        // 旧版本参数没有该字段时按「已完成」处理，保持向后兼容。
-        let legacy = serde_json::json!({ "lan_ipv4": "192.0.2.10" });
-        assert!(!IpReport::from_json(&legacy).pending);
+        store_ip_report("done-token".into(), Arc::new(done));
+        assert!(!ip_report(Some("done-token")).unwrap().pending);
+        assert!(ip_report(Some("missing-token")).is_none());
     }
 
     #[test]
@@ -356,7 +423,6 @@ mod tests {
         let report = IpReport::collect_quick(Duration::ZERO);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(report.pending);
-        assert!(report.to_json().is_object());
     }
 
     #[test]
@@ -379,7 +445,6 @@ mod tests {
         // 否则原生视图会一直停留在「查询中…」。
         let report = collect_full_ip();
         assert!(!report.pending);
-        assert!(report.to_json().is_object());
     }
 
     #[test]
@@ -392,13 +457,14 @@ mod tests {
     }
 
     #[test]
-    fn surface_handler_renders_from_report_param_without_collecting() {
-        // 带快照参数时必须直接渲染，不能再做一次耗时采集。
+    fn surface_handler_renders_from_token_snapshot_without_collecting() {
+        // 带快照 token 时必须直接渲染，不能再做一次耗时采集或序列化解析。
         let report = SystemReport {
             host_model: "Test Model".to_string(),
             ..SystemReport::default()
         };
-        let params = BTreeMap::from([("report".to_string(), report.to_json().to_string())]);
+        store_system_report("render-token".into(), Arc::new(report));
+        let params = BTreeMap::from([(REPORT_TOKEN_PARAM.to_string(), "render-token".to_string())]);
 
         let started = std::time::Instant::now();
         let content = HostInfoSurfaceHandler::content(SURFACE_ID, &params);

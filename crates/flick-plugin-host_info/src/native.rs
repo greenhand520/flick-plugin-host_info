@@ -532,12 +532,13 @@ pub struct HostInfoFactory;
 
 impl NativeSurfaceFactory for HostInfoFactory {
     fn create(&self, init: NativeSurfaceInit<'_>, cx: &mut App) -> NativeSurface {
-        // 从参数中读取序列化后的报告；导航进入时没有快照，先占位再后台补齐。
+        // 优先按 token 取进程内快照；导航进入时没有 token，先占位再后台补齐。
         let parsed = init
             .params
-            .get("report")
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .map(|v| SystemReport::from_json(&v));
+            .get(crate::REPORT_TOKEN_PARAM)
+            .map(String::as_str)
+            .and_then(|token| crate::system_report(Some(token)))
+            .map(|report| (*report).clone());
         let loading = parsed.is_none();
         let report = parsed.unwrap_or_default();
 
@@ -982,9 +983,10 @@ impl NativeSurfaceFactory for IpFactory {
         // 用零预算快速快照占位，随后由下面的后台补齐逻辑填上真实数据。
         let report = init
             .params
-            .get("report")
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-            .map(|v| IpReport::from_json(&v))
+            .get(crate::REPORT_TOKEN_PARAM)
+            .map(String::as_str)
+            .and_then(|token| crate::ip_report(Some(token)))
+            .map(|report| (*report).clone())
             .unwrap_or_else(|| IpReport::collect_quick(Duration::ZERO));
 
         // 启动时按宿主完整主题快照决定初始配色；运行中由 `apply_theme_snapshot` 跟随切换。

@@ -29,8 +29,6 @@ struct GeoInfo {
     country_name: String,
     /// 接口返回的国旗 emoji（ipgeolocation 等会直接给出）。
     country_emoji: String,
-    /// 位置（经纬度优先，其次地址）。
-    location: String,
 }
 
 /// 单条地理信息链路的总时限：链内地址并行竞速，取最先返回的成功结果。
@@ -115,12 +113,6 @@ pub(crate) fn collect_ip_with_budget(budget: Duration) -> IpReport {
     let public = public.unwrap_or_default();
     let foreign = foreign.unwrap_or_default();
 
-    // 位置优先取国内直连出口的地理信息；没有时退回国外出口的位置。
-    let location = if !public.location.is_empty() {
-        public.location.clone()
-    } else {
-        foreign.location.clone()
-    };
     // 公网与国外是两条独立链路，互不补位，保证「公网」「国外」分别展示。
     let public_ip = public.ip.clone();
     let public_addr = public.addr.clone();
@@ -149,7 +141,6 @@ pub(crate) fn collect_ip_with_budget(budget: Duration) -> IpReport {
         foreign_addr: foreign.addr,
         foreign_isp: foreign.isp,
         foreign_flag,
-        location,
         interfaces,
         pending,
     }
@@ -188,23 +179,6 @@ fn pick(v: &serde_json::Value, keys: &[&str]) -> String {
             let t = s.trim();
             if !t.is_empty() {
                 return t.to_string();
-            }
-        }
-    }
-    String::new()
-}
-
-/// 从 JSON 对象中按键顺序取第一个非空数值（转成字符串）。
-fn pick_num(v: &serde_json::Value, keys: &[&str]) -> String {
-    for k in keys {
-        if let Some(x) = v.get(*k) {
-            if let Some(n) = x.as_f64() {
-                return format!("{n}");
-            }
-            if let Some(s) = x.as_str() {
-                if !s.trim().is_empty() {
-                    return s.trim().to_string();
-                }
             }
         }
     }
@@ -275,20 +249,6 @@ fn parse_geo_value(v: &serde_json::Value) -> Option<GeoInfo> {
         ],
     );
 
-    let mut location = String::new();
-    if let Some(loc) = v.get("loc").and_then(|x| x.as_str()) {
-        if loc.contains(',') {
-            location = loc.replace(',', ", ");
-        }
-    }
-    if location.is_empty() {
-        let lat = pick_num(v, &["latitude", "lat"]);
-        let lon = pick_num(v, &["longitude", "lon", "lng"]);
-        if !lat.is_empty() && !lon.is_empty() {
-            location = format!("{lat}, {lon}");
-        }
-    }
-
     Some(GeoInfo {
         ip,
         addr,
@@ -296,7 +256,6 @@ fn parse_geo_value(v: &serde_json::Value) -> Option<GeoInfo> {
         country_code,
         country_name,
         country_emoji,
-        location,
     })
 }
 
@@ -348,7 +307,6 @@ fn parse_plain_geo(body: &str) -> Option<GeoInfo> {
         country_code: String::new(),
         country_name,
         country_emoji: String::new(),
-        location: String::new(),
     })
 }
 

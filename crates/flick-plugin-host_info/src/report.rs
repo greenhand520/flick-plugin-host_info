@@ -79,103 +79,6 @@ impl SystemReport {
     pub fn collect() -> Self {
         crate::platform::collect()
     }
-
-    /// 序列化为 `serde_json::Value`，用于经 Surface 参数传递给原生视图。
-    pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "os_name": self.os_name,
-            "os_version": self.os_version,
-            "host_model": self.host_model,
-            "host_vendor": self.host_vendor,
-            "hostname": self.hostname,
-            "kernel": self.kernel,
-            "arch": self.arch,
-            "board": self.board,
-            "firmware": self.firmware,
-            "desktop": self.desktop,
-            "wm": self.wm,
-            "shell": self.shell,
-            "packages": self.packages,
-            "fonts": self.fonts,
-            "terminal": self.terminal,
-            "terminal_font": self.terminal_font,
-            "locale": self.locale,
-            "uptime": self.uptime,
-            "memory_used_gib": self.memory_used_gib,
-            "memory_total_gib": self.memory_total_gib,
-            "memory_percent": self.memory_percent,
-            "swap_used_gib": self.swap_used_gib,
-            "swap_total_gib": self.swap_total_gib,
-            "swap_percent": self.swap_percent,
-            "has_battery": self.has_battery,
-            "battery_percent": self.battery_percent,
-            "battery_status": self.battery_status,
-            "cpu": self.cpu,
-            "memory_hw": self.memory_hw,
-            "gpus": self.gpus,
-            "disks": self.disks,
-            "networks": self.networks,
-            "displays": self.displays,
-        })
-    }
-
-    /// 从 `serde_json::Value` 还原；缺失字段回退为空/零值。
-    pub fn from_json(v: &serde_json::Value) -> Self {
-        fn s(v: &serde_json::Value, k: &str) -> String {
-            v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
-        }
-        fn f(v: &serde_json::Value, k: &str) -> f64 {
-            v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0)
-        }
-        fn b(v: &serde_json::Value, k: &str) -> bool {
-            v.get(k).and_then(|x| x.as_bool()).unwrap_or(false)
-        }
-        fn arr(v: &serde_json::Value, k: &str) -> Vec<String> {
-            v.get(k)
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        Self {
-            os_name: s(v, "os_name"),
-            os_version: s(v, "os_version"),
-            host_model: s(v, "host_model"),
-            host_vendor: s(v, "host_vendor"),
-            hostname: s(v, "hostname"),
-            kernel: s(v, "kernel"),
-            arch: s(v, "arch"),
-            board: s(v, "board"),
-            firmware: s(v, "firmware"),
-            desktop: s(v, "desktop"),
-            wm: s(v, "wm"),
-            shell: s(v, "shell"),
-            packages: s(v, "packages"),
-            fonts: s(v, "fonts"),
-            terminal: s(v, "terminal"),
-            terminal_font: s(v, "terminal_font"),
-            locale: s(v, "locale"),
-            uptime: s(v, "uptime"),
-            memory_used_gib: f(v, "memory_used_gib"),
-            memory_total_gib: f(v, "memory_total_gib"),
-            memory_percent: f(v, "memory_percent"),
-            swap_used_gib: f(v, "swap_used_gib"),
-            swap_total_gib: f(v, "swap_total_gib"),
-            swap_percent: f(v, "swap_percent"),
-            has_battery: b(v, "has_battery"),
-            battery_percent: f(v, "battery_percent"),
-            battery_status: s(v, "battery_status"),
-            cpu: s(v, "cpu"),
-            memory_hw: s(v, "memory_hw"),
-            gpus: arr(v, "gpus"),
-            disks: arr(v, "disks"),
-            networks: arr(v, "networks"),
-            displays: arr(v, "displays"),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -183,26 +86,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_round_trip_keeps_fields() {
-        // 使用中性示例数据，避免泄漏任何真实硬件信息。
-        let mut r = SystemReport::default();
-        r.os_name = "Example Linux".into();
-        r.host_model = "Example Laptop 14".into();
-        r.memory_total_gib = 32.0;
-        r.gpus = vec!["GPU 1: Example GPU [Discrete]".into()];
-        let json = r.to_json();
-        let back = SystemReport::from_json(&json);
-        assert_eq!(back.os_name, "Example Linux");
-        assert_eq!(back.host_model, "Example Laptop 14");
-        assert_eq!(back.memory_total_gib, 32.0);
-        assert_eq!(back.gpus.len(), 1);
-    }
-
-    #[test]
     fn collect_does_not_panic() {
-        // 只验证采集过程在任何环境下都不会 panic，且序列化可用。
-        let r = SystemReport::collect();
-        let json = r.to_json();
-        assert!(json.is_object());
+        // 只验证采集过程在任何环境下都不会 panic。
+        let _ = SystemReport::collect();
     }
 }

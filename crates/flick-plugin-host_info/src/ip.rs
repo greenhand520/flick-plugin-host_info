@@ -1,9 +1,7 @@
-//! IP 信息数据模型（平台无关）：结构体定义与 JSON 序列化/反序列化。
+//! IP 信息数据模型（平台无关）：结构体定义。
 //!
 //! 具体的网络接口 / 公网地址探针位于 `platform/<os>.rs`，由
 //! `platform::collect_ip()` 在编译期按目标平台分派，便于后续扩展。
-
-use serde_json::{json, Value};
 
 /// 单个网络接口的信息。
 #[derive(Clone, Debug, Default)]
@@ -49,8 +47,6 @@ pub struct IpReport {
     pub foreign_isp: String,
     /// 国外地址对应的国旗 emoji。
     pub foreign_flag: String,
-    /// 位置描述（经纬度或地址）。
-    pub location: String,
     /// 全部网络接口。
     pub interfaces: Vec<NetInterface>,
     /// 是否仍在后台补齐网络地理信息（`true` 时公网 / 国外字段尚不可信）。
@@ -72,91 +68,6 @@ impl IpReport {
     /// 稍后在后台补齐全量数据。这样点击动作后可以立刻弹出 Surface。
     pub fn collect_quick(budget: std::time::Duration) -> Self {
         crate::platform::collect_ip_with_budget(budget)
-    }
-
-    /// 序列化为 `serde_json::Value`，用于经 Surface 参数传递给原生视图。
-    pub fn to_json(&self) -> Value {
-        let interfaces: Vec<Value> = self
-            .interfaces
-            .iter()
-            .map(|i| {
-                json!({
-                    "name": i.name,
-                    "kind": i.kind,
-                    "driver": i.driver,
-                    "state": i.state,
-                    "mac": i.mac,
-                    "ipv4": i.ipv4,
-                    "ipv6": i.ipv6,
-                })
-            })
-            .collect();
-        json!({
-            "lan_ipv4": self.lan_ipv4,
-            "lan_ipv6": self.lan_ipv6,
-            "lan_interface": self.lan_interface,
-            "public_ip": self.public_ip,
-            "public_addr": self.public_addr,
-            "public_isp": self.public_isp,
-            "public_flag": self.public_flag,
-            "foreign_ip": self.foreign_ip,
-            "foreign_addr": self.foreign_addr,
-            "foreign_isp": self.foreign_isp,
-            "foreign_flag": self.foreign_flag,
-            "location": self.location,
-            "interfaces": interfaces,
-            "pending": self.pending,
-        })
-    }
-
-    /// 从 `serde_json::Value` 还原快照。
-    pub fn from_json(v: &Value) -> Self {
-        fn s(v: &Value, k: &str) -> String {
-            v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
-        }
-        fn arr(v: &Value, k: &str) -> Vec<String> {
-            v.get(k)
-                .and_then(|x| x.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
-        let interfaces = v
-            .get("interfaces")
-            .and_then(|x| x.as_array())
-            .map(|a| {
-                a.iter()
-                    .map(|o| NetInterface {
-                        name: s(o, "name"),
-                        kind: s(o, "kind"),
-                        driver: s(o, "driver"),
-                        state: s(o, "state"),
-                        mac: s(o, "mac"),
-                        ipv4: arr(o, "ipv4"),
-                        ipv6: arr(o, "ipv6"),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Self {
-            lan_ipv4: s(v, "lan_ipv4"),
-            lan_ipv6: s(v, "lan_ipv6"),
-            lan_interface: s(v, "lan_interface"),
-            public_ip: s(v, "public_ip"),
-            public_addr: s(v, "public_addr"),
-            public_isp: s(v, "public_isp"),
-            public_flag: s(v, "public_flag"),
-            foreign_ip: s(v, "foreign_ip"),
-            foreign_addr: s(v, "foreign_addr"),
-            foreign_isp: s(v, "foreign_isp"),
-            foreign_flag: s(v, "foreign_flag"),
-            location: s(v, "location"),
-            interfaces,
-            pending: v.get("pending").and_then(|x| x.as_bool()).unwrap_or(false),
-        }
     }
 }
 
@@ -366,7 +277,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_round_trip_keeps_fields() {
+    fn sample_report_keeps_neutral_fields() {
         // 使用中性示例数据，避免泄漏任何真实网络信息。
         let mut r = IpReport::default();
         r.lan_ipv4 = "192.0.2.10".into();
@@ -380,17 +291,15 @@ mod tests {
             ipv4: vec!["192.0.2.10/24".into()],
             ipv6: vec![],
         });
-        let back = IpReport::from_json(&r.to_json());
-        assert_eq!(back.lan_ipv4, "192.0.2.10");
-        assert_eq!(back.interfaces.len(), 1);
-        assert_eq!(back.interfaces[0].ipv4[0], "192.0.2.10/24");
+        assert_eq!(r.lan_ipv4, "192.0.2.10");
+        assert_eq!(r.interfaces.len(), 1);
+        assert_eq!(r.interfaces[0].ipv4[0], "192.0.2.10/24");
     }
 
     #[test]
     fn collect_ip_does_not_panic() {
-        let r = IpReport::collect();
-        // 只验证采集过程不 panic，且可正常序列化。
-        assert!(r.to_json().is_object());
+        // 只验证采集过程在任何环境下都不会 panic。
+        let _ = IpReport::collect();
     }
 
     #[test]
