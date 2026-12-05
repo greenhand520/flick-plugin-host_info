@@ -12,7 +12,8 @@ pub struct SystemReport {
     pub os_version: String,
     /// 主机型号全称（含厂商）。
     pub host_model: String,
-    /// 厂商名（如 `Dell/ASUS`）。
+    /// 厂商名（如 `Dell/ASUS`）；采集自 DMI，原生视图当前未直接展示。
+    #[allow(dead_code)]
     pub host_vendor: String,
     /// 设备名称（主机名）。
     pub hostname: String,

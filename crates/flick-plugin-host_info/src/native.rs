@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
-use flick_ui::render::col;
+use flick_ui::col;
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 
@@ -455,9 +455,8 @@ impl Render for HostInfoView {
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
                     let navigate = this.navigate.clone();
-                    let mut params = BTreeMap::new();
-                    // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
-                    params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
+                    // 目标 Surface 打开后自行在后台采集首帧，导航链路不再附带骨架参数。
+                    let params = BTreeMap::new();
                     navigate(cx, PLUGIN_ID, IP_SURFACE_ID, params);
                 }),
             );
@@ -903,9 +902,8 @@ impl Render for IpView {
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
                     let navigate = this.navigate.clone();
-                    let mut params = BTreeMap::new();
-                    // 目标 Surface 首帧由原生视图后台采集，这里只带标记，避免导航链路阻塞。
-                    params.insert(crate::NATIVE_VIEW_PARAM.to_string(), "1".to_string());
+                    // 目标 Surface 打开后自行在后台采集首帧，导航链路不再附带骨架参数。
+                    let params = BTreeMap::new();
                     navigate(cx, PLUGIN_ID, SURFACE_ID, params);
                 }),
             );
@@ -1027,17 +1025,36 @@ impl NativeSurfaceFactory for IpFactory {
     }
 }
 
-/// 向宿主注册本插件的原生视图工厂。
-pub fn native_factories() -> Vec<(String, String, Arc<dyn NativeSurfaceFactory>)> {
+/// 向宿主注册本插件的原生视图工厂及其元数据。
+pub fn native_factories() -> Vec<(
+    String,
+    String,
+    flick_domain::NativeSurfaceMeta,
+    Arc<dyn NativeSurfaceFactory>,
+)> {
     vec![
         (
             PLUGIN_ID.to_string(),
             SURFACE_ID.to_string(),
+            flick_domain::NativeSurfaceMeta {
+                title: "系统信息".into(),
+                kind: flick_domain::SurfaceKind::Panel,
+                placement: flick_domain::SurfacePlacement::BelowSearchBox,
+                needs_search: false,
+                search_placeholder: None,
+            },
             Arc::new(HostInfoFactory),
         ),
         (
             PLUGIN_ID.to_string(),
             IP_SURFACE_ID.to_string(),
+            flick_domain::NativeSurfaceMeta {
+                title: "IP 信息".into(),
+                kind: flick_domain::SurfaceKind::Panel,
+                placement: flick_domain::SurfacePlacement::BelowSearchBox,
+                needs_search: false,
+                search_placeholder: None,
+            },
             Arc::new(IpFactory),
         ),
     ]
