@@ -1055,7 +1055,7 @@ pub fn native_factories() -> Vec<(
                 placement: flick_domain::SurfacePlacement::BelowSearchBox,
                 needs_search: false,
                 search_placeholder: None,
-                geometry: None,
+                geometry: Some(flick_domain::SurfacePosition::sized(800.0, 590.0)),
             },
             Arc::new(IpFactory),
         ),
