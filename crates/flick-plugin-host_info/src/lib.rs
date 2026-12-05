@@ -10,7 +10,7 @@ mod platform;
 mod report;
 mod surface;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -61,57 +61,49 @@ pub use native::native_factories;
 /// 取回采集结果即可，不经过任何序列化。
 pub const REPORT_TOKEN_PARAM: &str = "report_token";
 
-/// 进程内快照最多保留条数（只缓存最近几次打开的结果，避免无限增长）。
-const SNAPSHOT_CAPACITY: usize = 8;
-
-/// 系统信息快照缓存：token → 采集结果。
-static SYSTEM_REPORTS: Mutex<VecDeque<(String, Arc<SystemReport>)>> = Mutex::new(VecDeque::new());
+/// 单槽快照：只保留最近一次采集结果。
+///
+/// 容量为 1，因此不需要队列结构：写入即覆盖，读取比对 token 即可。
+/// 同一个 token 重复写入也只会留下最新一份。
+static SYSTEM_REPORT: Mutex<Option<(String, Arc<SystemReport>)>> = Mutex::new(None);
 
 /// IP 信息快照缓存：token → 采集结果。
-static IP_REPORTS: Mutex<VecDeque<(String, Arc<IpReport>)>> = Mutex::new(VecDeque::new());
+static IP_REPORT: Mutex<Option<(String, Arc<IpReport>)>> = Mutex::new(None);
 
-/// 写入一条快照；同 token 覆盖，超出容量时丢弃最旧一条。
-fn store_snapshot<T>(slot: &Mutex<VecDeque<(String, Arc<T>)>>, token: String, value: Arc<T>) {
+/// 写入一条快照；覆盖上一条（同 token 也覆盖）。
+fn store_snapshot<T>(slot: &Mutex<Option<(String, Arc<T>)>>, token: String, value: Arc<T>) {
     let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.retain(|(key, _)| key != &token);
-    guard.push_back((token, value));
-    while guard.len() > SNAPSHOT_CAPACITY {
-        guard.pop_front();
-    }
+    *guard = Some((token, value));
 }
 
-/// 按 token 读取快照；不存在时返回 `None`。
-fn load_snapshot<T>(
-    slot: &Mutex<VecDeque<(String, Arc<T>)>>,
-    token: Option<&str>,
-) -> Option<Arc<T>> {
+/// 按 token 读取快照；token 不匹配或不存在时返回 `None`。
+fn load_snapshot<T>(slot: &Mutex<Option<(String, Arc<T>)>>, token: Option<&str>) -> Option<Arc<T>> {
     let token = token?;
     let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     guard
-        .iter()
-        .rev()
-        .find(|(key, _)| key == token)
+        .as_ref()
+        .filter(|(key, _)| key == token)
         .map(|(_, value)| Arc::clone(value))
 }
 
 /// 缓存系统信息快照。
 pub(crate) fn store_system_report(token: String, report: Arc<SystemReport>) {
-    store_snapshot(&SYSTEM_REPORTS, token, report);
+    store_snapshot(&SYSTEM_REPORT, token, report);
 }
 
 /// 读取系统信息快照。
 pub(crate) fn system_report(token: Option<&str>) -> Option<Arc<SystemReport>> {
-    load_snapshot(&SYSTEM_REPORTS, token)
+    load_snapshot(&SYSTEM_REPORT, token)
 }
 
 /// 缓存 IP 信息快照。
 pub(crate) fn store_ip_report(token: String, report: Arc<IpReport>) {
-    store_snapshot(&IP_REPORTS, token, report);
+    store_snapshot(&IP_REPORT, token, report);
 }
 
 /// 读取 IP 信息快照。
 pub(crate) fn ip_report(token: Option<&str>) -> Option<Arc<IpReport>> {
-    load_snapshot(&IP_REPORTS, token)
+    load_snapshot(&IP_REPORT, token)
 }
 
 /// 原生视图导航到另一个 Surface 时附带的标记参数。
