@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
-    InputType, OperatingSystem, OutputType, PluginContext, PluginKind, PluginManifest,
+    InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest,
     PluginProfile,
 };
 use flick_plugin::{ActionHandler, ActionSpec, Plugin};
@@ -137,7 +137,6 @@ pub fn host_info_descriptor() -> ActionDescriptor {
         ConcurrencyPolicy::Parallel,
     );
     descriptor.supported_inputs = vec![InputType::None];
-    descriptor.output_types = vec![OutputType::Surface];
     descriptor
 }
 
@@ -190,7 +189,6 @@ pub fn ip_descriptor() -> ActionDescriptor {
         ConcurrencyPolicy::Parallel,
     );
     descriptor.supported_inputs = vec![InputType::None];
-    descriptor.output_types = vec![OutputType::Surface];
     descriptor
 }
 
