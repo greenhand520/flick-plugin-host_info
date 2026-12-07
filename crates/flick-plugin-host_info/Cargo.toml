@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 开发阶段使用相对路径依赖主仓库本地 crate（插件仓库位于 flick/plugins/ 下时生效），
 # 可使用：
@@ -18,3 +19,6 @@ flick-domain = { path = "../../../../crates/flick-domain" }
 # 原生自绘界面所需的 UI 契约与 GPUI 组件库。
 flick-ui = { path = "../../../../crates/flick-ui", features = ["gpui"] }
 gpui-kit = "0.11"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

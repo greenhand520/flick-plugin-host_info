@@ -3,6 +3,7 @@
 //! 采集完整的主机软硬件信息，并以自绘原生界面（`native.rs`）分三层展示：
 //! 主机型号 / 系统信息 / 运行信息 → 软件信息 → 硬件信息，支持暗色 / 亮色主题切换。
 
+mod capability;
 mod ip;
 mod native;
 mod platform;
@@ -17,13 +18,19 @@ use flick_domain::{
     InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest,
     PluginProfile,
 };
-use flick_plugin::{ActionHandler, ActionSpec, Plugin};
+use flick_plugin::{ActionHandler, ActionSpec, CapabilitySpec, Plugin};
 
 use crate::ip::IpReport;
 use crate::report::SystemReport;
 
 /// 插件 id。
 pub const PLUGIN_ID: &str = "flick.plugin.host_info";
+
+/// 只读主机信息能力（供其它插件调用）。
+pub use capability::{
+    SYSTEM_REPORT_CAPABILITY_ID, SYSTEM_REPORT_VERSION, SystemReportCapability,
+    system_report_descriptor,
+};
 
 /// 主界面 Surface id。
 pub const SURFACE_ID: &str = "info";
@@ -220,7 +227,7 @@ impl Plugin for HostInfoPlugin {
             settings: vec![],
             supported_os: vec![OperatingSystem::Linux],
             supported_architectures: vec![],
-            capabilities: vec![],
+            capabilities: vec![capability::system_report_descriptor()],
             capability_dependencies: vec![],
         }
     }
@@ -238,6 +245,12 @@ impl Plugin for HostInfoPlugin {
         ]
     }
 
+    fn capabilities(&self) -> Vec<CapabilitySpec> {
+        vec![CapabilitySpec {
+            descriptor: capability::system_report_descriptor(),
+            handler: Arc::new(capability::SystemReportCapability),
+        }]
+    }
 }
 
 #[cfg(test)]

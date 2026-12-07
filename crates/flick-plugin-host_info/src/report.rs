@@ -4,7 +4,7 @@
 //! 在编译期按目标平台分派，便于后续扩展到 macOS / Windows。
 
 /// 主机信息的完整快照（打开面板时采样一次，非实时）。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct SystemReport {
     /// 操作系统名称（如 `Arch Linux`）。
     pub os_name: String,
