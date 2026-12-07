@@ -325,12 +325,19 @@ fn parse_geo_body(body: &str) -> Option<GeoInfo> {
 }
 
 /// 国内直连出口候选地址（返回「当前 IP / 归属地」）。
+/// 首选的公网地理信息端点：都能提供 IP + 运营商。
+///
+/// 注意：不要把只返回裸 IP 的端点放进这里。这些接口并行竞速，裸 IP 接口
+/// 往往最先返回，会抢占包含运营商的结果，导致「运营商」永远为空。
 const PUBLIC_GEO_URLS: &[&str] = &[
     "https://myip.ipip.net",
     "https://my.ip.cn/json/",
     "https://qifu-api.baidubce.com/ip/local/geo/v1/district?ip=",
+];
+
+/// 仅在地理信息链路全部失败时使用的兜底：只能拿到 IP，没有运营商。
+const PUBLIC_IP_FALLBACK_URLS: &[&str] = &[
     "https://ip.3322.net",
-    // 最后兜底：拿得到 IP，但没有归属地。
     "https://api.ipify.org?format=json",
 ];
 
@@ -373,7 +380,9 @@ fn fetch_first(urls: &[&str], timeout: Duration) -> Option<GeoInfo> {
 
 /// 查询公网 IP（国内直连出口，优先不经过代理的国内服务）。
 fn fetch_public_geo() -> Option<GeoInfo> {
+    // 先只竞速带运营商的接口；全部失败才退回裸 IP 接口，避免裸 IP 抢先返回。
     fetch_first(PUBLIC_GEO_URLS, GEO_CHAIN_TIMEOUT)
+        .or_else(|| fetch_first(PUBLIC_IP_FALLBACK_URLS, Duration::from_millis(1200)))
 }
 
 /// 查询国外（海外 / 代理出口）IP 与地理位置。
@@ -534,5 +543,27 @@ mod tests {
         assert_eq!(g.ip, "203.0.113.8");
         assert!(g.addr.contains("中国"));
         assert_eq!(g.isp, "电信");
+    }
+}
+
+#[cfg(test)]
+mod public_geo_regression_tests {
+    use super::{PUBLIC_GEO_URLS, PUBLIC_IP_FALLBACK_URLS, collect_ip};
+
+    #[test]
+    fn public_geo_is_available() {
+        let report = collect_ip();
+        assert!(!report.public_ip.is_empty(), "public_ip should be collected");
+        assert!(
+            !report.public_isp.is_empty(),
+            "public_isp should be collected"
+        );
+    }
+
+    #[test]
+    fn bare_ip_endpoint_is_fallback_only() {
+        // 裸 IP 接口必须留在兜底链路，否则会抢先返回并覆盖带运营商的结果。
+        assert!(!PUBLIC_GEO_URLS.contains(&"https://ip.3322.net"));
+        assert!(PUBLIC_IP_FALLBACK_URLS.contains(&"https://ip.3322.net"));
     }
 }
