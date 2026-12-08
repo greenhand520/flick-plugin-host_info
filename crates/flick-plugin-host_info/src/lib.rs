@@ -140,7 +140,7 @@ pub fn host_info_descriptor() -> ActionDescriptor {
     let mut descriptor = ActionDescriptor::new(
         ActionId::from_static(HOST_INFO_ACTION_ID),
         "系统信息",
-        vec!["host".into(), "系统信息".into(), "sysinfo".into()],
+        vec!["sys".into(), "cpu".into(), "gpu".into(), "info".into(), "about".into()],
         ConcurrencyPolicy::Parallel,
     );
     descriptor.input_matchers = Vec::new();
@@ -184,14 +184,11 @@ impl ActionHandler for IpHandler {
 pub fn ip_descriptor() -> ActionDescriptor {
     let mut descriptor = ActionDescriptor::new(
         ActionId::from_static(IP_ACTION_ID),
-        "IP 信息",
+        "IP信息",
         vec![
             "ip".into(),
-            "ipv4".into(),
-            "ipv6".into(),
             "网络".into(),
             "网卡".into(),
-            "地址".into(),
         ],
         ConcurrencyPolicy::Parallel,
     );
@@ -213,9 +210,9 @@ impl Plugin for HostInfoPlugin {
             icon: None,
             keywords: vec![
                 "host".into(),
-                "系统信息".into(),
-                "sysinfo".into(),
-                "fastfetch".into(),
+                "sys".into(),
+                "host_info".into(),
+                "sys_info".into(),
             ],
             profile: PluginProfile {
                 description:
@@ -227,7 +224,7 @@ impl Plugin for HostInfoPlugin {
             settings: vec![],
             supported_os: vec![OperatingSystem::Linux],
             supported_architectures: vec![],
-            capabilities: vec![capability::system_report_descriptor()],
+            capabilities: vec![system_report_descriptor()],
             capability_dependencies: vec![],
         }
     }
@@ -247,8 +244,8 @@ impl Plugin for HostInfoPlugin {
 
     fn capabilities(&self) -> Vec<CapabilitySpec> {
         vec![CapabilitySpec {
-            descriptor: capability::system_report_descriptor(),
-            handler: Arc::new(capability::SystemReportCapability),
+            descriptor: system_report_descriptor(),
+            handler: Arc::new(SystemReportCapability),
         }]
     }
 }
