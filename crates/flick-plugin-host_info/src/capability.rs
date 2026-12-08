@@ -49,9 +49,10 @@ impl CapabilityHandler for SystemReportCapability {
         _ctx: PluginContext,
     ) -> Result<CapabilityResponse, CapabilityError> {
         let report = SystemReport::collect();
-        let value = serde_json::to_value(&report).map_err(|error| CapabilityError::InvalidInput {
-            message: format!("host report is not serializable: {error}"),
-        })?;
+        let value =
+            serde_json::to_value(&report).map_err(|error| CapabilityError::InvalidInput {
+                message: format!("host report is not serializable: {error}"),
+            })?;
         Ok(CapabilityResponse {
             output: ActionOutcome::Data(value),
         })

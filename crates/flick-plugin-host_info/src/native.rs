@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use flick_ui::col;
+use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 

@@ -15,8 +15,7 @@ use std::time::Duration;
 
 use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
-    InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest,
-    PluginProfile,
+    InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest, PluginProfile,
 };
 use flick_plugin::{ActionHandler, ActionSpec, CapabilitySpec, Plugin};
 
@@ -28,8 +27,8 @@ pub const PLUGIN_ID: &str = "flick.plugin.host_info";
 
 /// 只读主机信息能力（供其它插件调用）。
 pub use capability::{
-    SYSTEM_REPORT_CAPABILITY_ID, SYSTEM_REPORT_VERSION, SystemReportCapability,
-    system_report_descriptor,
+    system_report_descriptor, SystemReportCapability, SYSTEM_REPORT_CAPABILITY_ID,
+    SYSTEM_REPORT_VERSION,
 };
 
 /// 主界面 Surface id。
@@ -140,7 +139,13 @@ pub fn host_info_descriptor() -> ActionDescriptor {
     let mut descriptor = ActionDescriptor::new(
         ActionId::from_static(HOST_INFO_ACTION_ID),
         "系统信息",
-        vec!["sys".into(), "cpu".into(), "gpu".into(), "info".into(), "about".into()],
+        vec![
+            "sys".into(),
+            "cpu".into(),
+            "gpu".into(),
+            "info".into(),
+            "about".into(),
+        ],
         ConcurrencyPolicy::Parallel,
     );
     descriptor.input_matchers = Vec::new();
@@ -185,11 +190,7 @@ pub fn ip_descriptor() -> ActionDescriptor {
     let mut descriptor = ActionDescriptor::new(
         ActionId::from_static(IP_ACTION_ID),
         "IP信息",
-        vec![
-            "ip".into(),
-            "网络".into(),
-            "网卡".into(),
-        ],
+        vec!["ip".into(), "网络".into(), "网卡".into()],
         ConcurrencyPolicy::Parallel,
     );
     descriptor.input_matchers = Vec::new();
@@ -321,6 +322,4 @@ mod tests {
         let report = collect_full_ip();
         assert!(!report.pending);
     }
-
-
 }

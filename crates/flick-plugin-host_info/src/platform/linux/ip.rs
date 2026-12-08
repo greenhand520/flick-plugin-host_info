@@ -336,10 +336,8 @@ const PUBLIC_GEO_URLS: &[&str] = &[
 ];
 
 /// 仅在地理信息链路全部失败时使用的兜底：只能拿到 IP，没有运营商。
-const PUBLIC_IP_FALLBACK_URLS: &[&str] = &[
-    "https://ip.3322.net",
-    "https://api.ipify.org?format=json",
-];
+const PUBLIC_IP_FALLBACK_URLS: &[&str] =
+    &["https://ip.3322.net", "https://api.ipify.org?format=json"];
 
 /// 海外 / 代理出口候选地址。
 ///
@@ -548,12 +546,15 @@ mod tests {
 
 #[cfg(test)]
 mod public_geo_regression_tests {
-    use super::{PUBLIC_GEO_URLS, PUBLIC_IP_FALLBACK_URLS, collect_ip};
+    use super::{collect_ip, PUBLIC_GEO_URLS, PUBLIC_IP_FALLBACK_URLS};
 
     #[test]
     fn public_geo_is_available() {
         let report = collect_ip();
-        assert!(!report.public_ip.is_empty(), "public_ip should be collected");
+        assert!(
+            !report.public_ip.is_empty(),
+            "public_ip should be collected"
+        );
         assert!(
             !report.public_isp.is_empty(),
             "public_isp should be collected"
