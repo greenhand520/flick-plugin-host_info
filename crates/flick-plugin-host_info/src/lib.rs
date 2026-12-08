@@ -143,7 +143,7 @@ pub fn host_info_descriptor() -> ActionDescriptor {
         vec!["host".into(), "系统信息".into(), "sysinfo".into()],
         ConcurrencyPolicy::Parallel,
     );
-    descriptor.supported_inputs = vec![InputType::None];
+    descriptor.input_matchers = Vec::new();
     descriptor
 }
 
@@ -195,7 +195,7 @@ pub fn ip_descriptor() -> ActionDescriptor {
         ],
         ConcurrencyPolicy::Parallel,
     );
-    descriptor.supported_inputs = vec![InputType::None];
+    descriptor.input_matchers = Vec::new();
     descriptor
 }
 
