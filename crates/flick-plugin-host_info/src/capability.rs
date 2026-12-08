@@ -81,7 +81,6 @@ mod tests {
     async fn system_report_capability_returns_json() {
         let ctx = PluginContext::new(
             flick_domain::uncancelable(),
-            std::sync::Arc::new(flick_domain::HostInfo::default()),
             flick_domain::ConfigSnapshot::empty(),
             crate::PLUGIN_ID,
             std::sync::Arc::new(flick_domain::NoopPaths),
