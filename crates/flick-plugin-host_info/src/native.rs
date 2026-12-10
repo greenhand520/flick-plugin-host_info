@@ -564,7 +564,7 @@ impl NativeSurfaceFactory for HostInfoFactory {
         }
 
         let weak = entity.downgrade();
-        let mut surface = NativeSurface::new(entity.into(), None);
+        let mut surface = NativeSurface::new(entity.into());
         // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
         surface.apply_theme_snapshot = Some(Box::new(move |cx, theme, _style| {
             let palette = Palette::from_snapshot(theme);
@@ -1012,7 +1012,7 @@ impl NativeSurfaceFactory for IpFactory {
         }
 
         let weak = entity.downgrade();
-        let mut surface = NativeSurface::new(entity.into(), None);
+        let mut surface = NativeSurface::new(entity.into());
         // 宿主主题变化时同步重绘（面板与独立窗口都会触发）。
         surface.apply_theme_snapshot = Some(Box::new(move |cx, theme, _style| {
             let palette = Palette::from_snapshot(theme);
