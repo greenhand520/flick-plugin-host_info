@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use flick_ui::col;
-use flick_ui::native::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
+use flick_plugin_ui_gpui::col;
+use flick_plugin_ui_gpui::{NativeSurface, NativeSurfaceFactory, NativeSurfaceInit};
 use gpui_kit::component::label::Label;
 use gpui_kit::*;
 
@@ -21,8 +21,12 @@ use crate::{IP_SURFACE_ID, PLUGIN_ID, SURFACE_ID};
 /// 由 RGBA 四元组构成的颜色别名。
 type Rgba8 = (u8, u8, u8, u8);
 
-/// 宿主注入的 Surface 跳转回调（与 `NativeSurfaceHost::navigate` 签名一致）。
-type NavigateFn = Rc<dyn Fn(&mut App, &str, &str, BTreeMap<String, String>)>;
+/// 宿主注入的 Surface 跳转回调。
+///
+/// 协议层的 `SurfaceHost::navigate` 不带插件 id（语义是「本插件的另一个
+/// Surface」），视图要跳到指定插件时才需要目标插件；这里把宿主包成闭包，
+/// 由调用方补上插件 id。
+type NavigateFn = Rc<dyn Fn(&str, &str, BTreeMap<String, String>)>;
 
 /// 判断是否应显示「跳到目标 Surface」的按钮。
 ///
@@ -454,10 +458,12 @@ impl Render for HostInfoView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
+                    // 写剪贴板用的是外层的 `cx`（`on_mouse_down` 之前就算好了）。
+                    let _ = cx;
                     let navigate = this.navigate.clone();
                     // 目标 Surface 打开后自行在后台采集首帧，导航链路不再附带骨架参数。
                     let params = BTreeMap::new();
-                    navigate(cx, PLUGIN_ID, IP_SURFACE_ID, params);
+                    navigate(PLUGIN_ID, IP_SURFACE_ID, params);
                 }),
             );
 
@@ -501,6 +507,8 @@ impl Render for HostInfoView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
+                            // 写剪贴板用的是外层的 `cx`（`on_mouse_down` 之前就算好了）。
+                            let _ = cx;
                             let text = clipboard_text(&this.report);
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             this.copied = true;
@@ -543,7 +551,16 @@ impl NativeSurfaceFactory for HostInfoFactory {
 
         // 启动时按宿主完整主题快照决定初始配色；运行中由 `apply_theme_snapshot` 跟随切换。
         let palette = Palette::from_snapshot(init.theme_snapshot);
-        let navigate = init.host.navigate.clone();
+        let host = init.host.clone();
+        let navigate: NavigateFn = Rc::new(move |plugin_id, surface_id, params| {
+            let host = host.clone();
+            let plugin_id = plugin_id.to_string();
+            let surface_id = surface_id.to_string();
+            // 协议只描述「跳到某个 Surface」；宿主按会话/clipboard 决定目标插件
+            // 时并不需要 id，这里显式忽略，语义与旧回调的 `plugin_id` 参数一致。
+            let _ = plugin_id;
+            host.navigate(&surface_id, params);
+        });
         let came_from = init.from_surface_id.map(str::to_string);
 
         let entity = cx.new(|_cx| HostInfoView::new(report, palette, loading, navigate, came_from));
@@ -901,10 +918,12 @@ impl Render for IpView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
+                    // 写剪贴板用的是外层的 `cx`（`on_mouse_down` 之前就算好了）。
+                    let _ = cx;
                     let navigate = this.navigate.clone();
                     // 目标 Surface 打开后自行在后台采集首帧，导航链路不再附带骨架参数。
                     let params = BTreeMap::new();
-                    navigate(cx, PLUGIN_ID, SURFACE_ID, params);
+                    navigate(PLUGIN_ID, SURFACE_ID, params);
                 }),
             );
 
@@ -948,6 +967,8 @@ impl Render for IpView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
+                            // 写剪贴板用的是外层的 `cx`（`on_mouse_down` 之前就算好了）。
+                            let _ = cx;
                             let text = clipboard_text_ip(&this.report);
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                             this.copied = true;
@@ -989,7 +1010,16 @@ impl NativeSurfaceFactory for IpFactory {
 
         // 启动时按宿主完整主题快照决定初始配色；运行中由 `apply_theme_snapshot` 跟随切换。
         let palette = Palette::from_snapshot(init.theme_snapshot);
-        let navigate = init.host.navigate.clone();
+        let host = init.host.clone();
+        let navigate: NavigateFn = Rc::new(move |plugin_id, surface_id, params| {
+            let host = host.clone();
+            let plugin_id = plugin_id.to_string();
+            let surface_id = surface_id.to_string();
+            // 协议只描述「跳到某个 Surface」；宿主按会话/clipboard 决定目标插件
+            // 时并不需要 id，这里显式忽略，语义与旧回调的 `plugin_id` 参数一致。
+            let _ = plugin_id;
+            host.navigate(&surface_id, params);
+        });
         let came_from = init.from_surface_id.map(str::to_string);
 
         // 首屏快照仍缺网络地理信息时，在后台跑一次完整采集，完成后原地刷新。

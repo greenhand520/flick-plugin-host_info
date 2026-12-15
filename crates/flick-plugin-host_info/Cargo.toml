@@ -13,11 +13,10 @@ serde_json = "1"
 # 可使用：
 #   flick-plugin = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
 #   flick-domain = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
-#   flick-ui = { git = "https://github.com/greenhand520/flick.git", branch = "main", features = ["gpui"] }
-flick-plugin = { path = "../../../../crates/flick-plugin" }
+flick-plugin = { path = "../../../../flick_plugin/crates/flick-plugin" }
 flick-domain = { path = "../../../../crates/flick-domain" }
 # 原生自绘界面所需的 UI 契约与 GPUI 组件库。
-flick-ui = { path = "../../../../crates/flick-ui", features = ["gpui"] }
+flick-plugin-ui-gpui = { path = "../../../../flick_plugin/crates/flick-plugin-ui-gpui" }
 gpui-kit = "0.11"
 
 [dev-dependencies]

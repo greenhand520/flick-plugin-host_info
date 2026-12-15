@@ -69,7 +69,9 @@ mod tests {
         // manifest 与 capabilities() 是两套真相，必须逐字段一致，否则入表的能力
         // 与门禁读到的声明会漂移（入表读 `capabilities()`，门禁读 manifest）。
         let manifest = crate::HostInfoPlugin.manifest();
-        let specs = crate::HostInfoPlugin.capabilities();
+        let specs = crate::HostInfoPlugin
+            .capabilities()
+            .expect("HostInfoPlugin 提供能力");
         assert_eq!(manifest.capabilities.len(), 1);
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].descriptor, manifest.capabilities[0]);

@@ -227,27 +227,32 @@ impl Plugin for HostInfoPlugin {
             supported_architectures: vec![],
             capabilities: vec![system_report_descriptor()],
             capability_dependencies: vec![],
+            startup: flick_domain::PluginStartup::default(),
+            // 进程内插件：动作处理器就在本进程里，清单这一项不参与注册。
+            actions: vec![],
         }
     }
 
     fn actions(&self) -> Vec<ActionSpec> {
         vec![
             ActionSpec {
+                remote: false,
                 descriptor: host_info_descriptor(),
                 handler: Arc::new(HostInfoHandler),
             },
             ActionSpec {
+                remote: false,
                 descriptor: ip_descriptor(),
                 handler: Arc::new(IpHandler),
             },
         ]
     }
 
-    fn capabilities(&self) -> Vec<CapabilitySpec> {
-        vec![CapabilitySpec {
+    fn capabilities(&self) -> Option<Vec<CapabilitySpec>> {
+        Some(vec![CapabilitySpec {
             descriptor: system_report_descriptor(),
             handler: Arc::new(SystemReportCapability),
-        }]
+        }])
     }
 }
 
