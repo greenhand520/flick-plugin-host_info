@@ -17,7 +17,9 @@ use flick_domain::{
     ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
     InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest, PluginProfile,
 };
-use flick_plugin::{ActionHandler, ActionSpec, CapabilitySpec, Plugin};
+use flick_plugin::{
+    ActionHandler, ActionSpec, CapabilitySpec, Plugin, PluginEvents, PluginRuntimeError,
+};
 
 use crate::ip::IpReport;
 use crate::report::SystemReport;
@@ -253,6 +255,55 @@ impl Plugin for HostInfoPlugin {
             descriptor: system_report_descriptor(),
             handler: Arc::new(SystemReportCapability),
         }])
+    }
+
+    fn events(&self) -> Option<Arc<dyn PluginEvents>> {
+        Some(Arc::new(HostInfoEvents))
+    }
+}
+
+/// 生命周期与变化通知。
+///
+/// 主题**不在这里**：主题是界面的事，走 `NativeSurface::apply_theme` 那条路
+/// （宿主把 `SetTheme` 转给插件进程的 UI 线程，窗口自己换配色）。运行时只关心
+/// 「插件在不在」与「它的设置变了」。
+pub struct HostInfoEvents;
+
+#[async_trait::async_trait]
+impl PluginEvents for HostInfoEvents {
+    async fn on_activate(
+        &self,
+        _ctx: PluginContext,
+    ) -> Result<(), PluginRuntimeError> {
+        // 本插件没有要预热的东西：报告由动作现场采集，缓存只是单槽快照。
+        Ok(())
+    }
+
+    async fn on_deactivate(&self) -> Result<(), PluginRuntimeError> {
+        // 收尾时把两槽快照放掉：它们带着上一次采集的时间戳与地址，留着只会让
+        // 下次开窗拿到过期数据。
+        {
+            let mut guard = SYSTEM_REPORT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        }
+        {
+            let mut guard = IP_REPORT
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    async fn on_settings(
+        &self,
+        _settings: flick_plugin::ConfigSnapshot,
+    ) -> Result<(), PluginRuntimeError> {
+        // 本插件不声明设置：没有值可重取，界面那侧由宿主广播
+        // `HostMessage::Settings` 触发 `NativeSurface::apply_settings`。
+        Ok(())
     }
 }
 
