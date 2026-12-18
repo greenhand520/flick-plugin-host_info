@@ -4,11 +4,10 @@
 //! [`ActionOutcome::Data`]，可以自由组合进自己的输出；动作仍然走
 //! Surface 展示给最终用户。
 
-use flick_domain::{
-    ActionOutcome, CapabilityDescriptor, CapabilityError, CapabilityId, CapabilityRequest,
-    CapabilityResponse, CapabilityVersion, InputSchema, PluginContext,
+use flick_plugin::{
+    ActionOutcome, CapabilityDescriptor, CapabilityError, CapabilityHandler, CapabilityId,
+    CapabilityRequest, CapabilityResponse, CapabilityVersion, InputSchema, PluginContext,
 };
-use flick_plugin::CapabilityHandler;
 
 use crate::report::SystemReport;
 
@@ -82,16 +81,16 @@ mod tests {
     #[tokio::test]
     async fn system_report_capability_returns_json() {
         let ctx = PluginContext::new(
-            flick_domain::uncancelable(),
-            flick_domain::ConfigSnapshot::empty(),
+            flick_plugin::uncancelable(),
+            flick_plugin::ConfigSnapshot::empty(),
             crate::PLUGIN_ID,
-            std::sync::Arc::new(flick_domain::NoopPaths),
+            std::sync::Arc::new(flick_plugin::NoopPaths),
         );
         let response = SystemReportCapability
             .invoke(
                 CapabilityRequest {
                     capability: CapabilityId::from_static(SYSTEM_REPORT_CAPABILITY_ID),
-                    input: flick_domain::ActionInput::none(),
+                    input: flick_plugin::ActionInput::none(),
                 },
                 ctx,
             )

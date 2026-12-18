@@ -5,19 +5,33 @@ edition = "2021"
 description = "Flick 主机信息插件（外部 Rust 插件，原生 GPUI 自绘界面）"
 license = "MIT"
 
+# 插件进程就是 gpui 应用：bin 需要视图（`ui`），lib 只做清单/动作/能力时可以不切。
+[[bin]]
+name = "flick-plugin-host_info"
+path = "src/main.rs"
+required-features = ["ui"]
+
+# 插件安装目录里放同名可执行文件：宿主按 `<config>/plugins/sub_process/<id>/<id>`
+# 找它。这个名字与安装根无关，只是 `cargo` 侧的产物名。
+
+[features]
+# 视图需要 gpui：插件进程（bin）打开它；只做清单/动作/能力的消费方可以不开。
+ui = [
+    "dep:flick-plugin-ui-gpui",
+    "dep:flick-plugin-runner",
+    "dep:gpui-kit",
+]
+
 [dependencies]
+# 全部依赖都在本仓库内（`flick_plugin/crates/*`）：只 clone flick_plugin 就能写完
+# 一个进程插件。能力/动作/清单的类型都从 `flick-plugin` 出，不引宿主仓库的 crate。
+flick-plugin = { path = "../../../../crates/flick-plugin" }
+flick-plugin-ui-gpui = { path = "../../../../crates/flick-plugin-ui-gpui", optional = true }
+flick-plugin-runner = { path = "../../../../crates/flick-plugin-runner", optional = true }
+gpui-kit = { version = "0.11", optional = true }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# 开发阶段使用相对路径依赖主仓库本地 crate（插件仓库位于 flick/plugins/ 下时生效），
-# 可使用：
-#   flick-plugin = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
-#   flick-domain = { git = "https://github.com/greenhand520/flick.git", branch = "main" }
-flick-plugin = { path = "../../../../flick_plugin/crates/flick-plugin" }
-flick-domain = { path = "../../../../crates/flick-domain" }
-# 原生自绘界面所需的 UI 契约与 GPUI 组件库。
-flick-plugin-ui-gpui = { path = "../../../../flick_plugin/crates/flick-plugin-ui-gpui" }
-gpui-kit = "0.11"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

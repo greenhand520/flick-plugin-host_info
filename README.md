@@ -1,17 +1,21 @@
 # Flick 主机信息插件（flick-plugin-host_info）
 
-Flick 的外部 Rust 插件，采集主机软硬件与网络信息，并用原生 GPUI 自绘界面展示。配色使用暗色 / 亮色两套语义 token，风格与 Flick 主面板一致。
+Flick 的进程外插件，采集主机软硬件与网络信息，并用原生 GPUI 自绘界面展示。配色使用暗色 / 亮色两套语义 token，风格与 Flick 主面板一致。
 
-> 插件 id：`flick.plugin.host_info`  Plugin 类型：`HostInfoPlugin`  
+> 插件 id：`flick.plugin.host_info`　形态：`SubProcess`（插件在自己的进程里渲染界面）
 
 ## 功能
 
-插件提供两个动作：
+插件提供两个动作与一个能力：
 
 | 动作 | Action id | Surface id | 说明 |
 | --- | --- | --- | --- |
 | 系统信息 | `flick.plugin.host_info.info` | `info` | 三层展示主机型号、系统 / 运行信息、软件信息、硬件信息 |
 | IP 信息 | `flick.plugin.host_info.ip` | `ip` | 展示内网、公网、国外 IP 以及全部网络接口 |
+
+| 能力 | Capability id | 说明 |
+| --- | --- | --- |
+| 主机信息快照 | `com.flick.host_info.system_report` | 采集一次主机软硬件与网络信息，以 JSON 数据返回，不打开界面（供其它插件调用） |
 
 ### 系统信息
 
@@ -41,41 +45,45 @@ Flick 的外部 Rust 插件，采集主机软硬件与网络信息，并用原�
 
 IP 动作需要联网查询公网 IP；其余动作均在本地完成。代码中不包含真实硬件示例数据。
 
+## 运行形态
+
+**进程外插件**：动作、能力处理器与两张自绘 Surface 全部跑在插件自己的进程里
+（入口 `src/main.rs` → `flick_plugin_runner::run`），生命周期完全由宿主控制。
+宿主读随包分发的 `manifest.toml` 发现动作与能力：
+
+- 动作调用经 `PluginCall::RunAction` 送进来执行，执行完打开对应 Surface；
+- 能力调用经 `PluginCall::RunCapability` 送进来执行，由 `SystemReportCapability`
+  返回 JSON 快照（内置探针 `flick.builtin.probe` 是已知调用方）；
+- 界面由插件进程自己开窗渲染，宿主只收 `Hello` 里的 Surface 元数据。
+
+两槽采集快照（系统信息 / IP 信息）都是**进程内**传递的：动作执行时把结果按
+token 放进单槽缓存，Surface 参数只带 token，视图开窗后直接取回，不走 JSON 往返。
+
 ## 构建与测试
 
-插件依赖 Flick 主仓库的 `flick-plugin`、`flick-domain`、`flick-ui`（gpui feature）与 `gpui-kit`。开发阶段 `Cargo.toml` 使用相对路径依赖，插件需位于 Flick 的 `plugins/flick-plugin-host_info/` 下。
+依赖全部在本仓库内（`flick_plugin/crates/*`）：只 clone 本仓库就能写完这个进程插件。
 
 ```bash
-# 在插件仓库根目录
-cargo test
-cargo check
+# 在插件目录（plugins/flick-plugin-host_info/）
+cargo test --features ui
+cargo build --features ui          # 产物 target/debug/flick-plugin-host_info
+cargo build --release --features ui
 ```
 
-如果使用 Flick 主仓库的隔离缓存 / target 目录，可从主仓库执行：
+`ui` 特性打开 gpui 视图（bin 必需）；只消费清单 / 动作 / 能力时可以不切。
 
-```bash
-CARGO_HOME=/path/to/flick/.cargo-home \
-CARGO_TARGET_DIR=/path/to/flick/target \
-cargo test -p flick-plugin-host_info
+打包脚本在仓库根的 `scripts/pack-plugin.sh`（`--debug` / `--release`），
+产出 `dist/<插件 id>-<版本>-<profile>.fp`，包内形状 `<id>/<id>` + `<id>/manifest.toml`。
+
+## 安装
+
+装到宿主配置目录下，与 `manifest.toml` 同目录放同名可执行文件：
+
+```text
+<config>/plugins/sub_process/flick.plugin.host_info/
+├── flick.plugin.host_info     # 可执行文件
+└── manifest.toml
 ```
-
-发布插件时应把 `Cargo.toml` 中的 `path = "../../../../crates/..."` 改回 Flick 的 GitHub git 依赖（见文件内注释）。
-
-## 在主程序中注册
-
-在 Flick 主仓库的 `plugins/plugins.toml` 中加入：
-
-```toml
-[plugin.flick-plugin-host_info]
-path = "plugins/flick-plugin-host_info"
-crate_dir = "crates/flick-plugin-host_info"
-plugins = ["HostInfoPlugin"]
-url = "https://github.com/greenhand520/flick-plugin-host_info.git"
-enabled = true
-native = true
-```
-
-`rev` 可选；不填写 `rev` 时，`cargo xtask plugins sync` 会使用插件仓库默认分支的最新提交。
 
 ## 平台支持
 

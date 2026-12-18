@@ -1,24 +1,31 @@
-//! Flick 主机信息插件（外部 Rust 插件）。
+//! Flick 主机信息插件（进程外插件）。
 //!
 //! 采集完整的主机软硬件信息，并以自绘原生界面（`native.rs`）分三层展示：
 //! 主机型号 / 系统信息 / 运行信息 → 软件信息 → 硬件信息，支持暗色 / 亮色主题切换。
+//!
+//! 进程外形态：动作、能力处理器与两张自绘 Surface 全部跑在**插件自己的进程**里。
+//! 宿主读随包分发的 `manifest.toml` 发现动作与能力，调用经 IPC 送进来执行——
+//! 动作走 `PluginCall::RunAction`，能力走 `PluginCall::RunCapability`。
+
+// 不开 `ui` 时本 crate 是纯数据层：采集助手都是给视图用的，留在库里供测试
+// 与将来复用，不要求被链接。
+#![cfg_attr(not(feature = "ui"), allow(dead_code))]
 
 mod capability;
 mod ip;
-mod native;
 mod platform;
 mod report;
+#[cfg(feature = "ui")]
+mod native;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flick_domain::{
-    ActionDescriptor, ActionError, ActionId, ActionOutcome, ActionRequest, ConcurrencyPolicy,
-    InputType, OperatingSystem, PluginContext, PluginKind, PluginManifest, PluginProfile,
-};
 use flick_plugin::{
-    ActionHandler, ActionSpec, CapabilitySpec, Plugin, PluginEvents, PluginRuntimeError,
+    ActionDescriptor, ActionError, ActionHandler, ActionId, ActionOutcome, ActionRequest, ActionSpec,
+    CapabilitySpec, ConcurrencyPolicy, InputType, OperatingSystem, Plugin, PluginContext,
+    PluginEvents, PluginKind, PluginManifest, PluginProfile, PluginRuntimeError,
 };
 
 use crate::ip::IpReport;
@@ -56,13 +63,10 @@ pub(crate) fn collect_full_ip() -> IpReport {
     IpReport::collect()
 }
 
-// 转出给生成代码使用的原生视图工厂注册函数。
-pub use native::native_factories;
-
 /// 打开 Surface 时携带的进程内快照 token。
 ///
-/// 动作处理器与 Surface 处理器 / 原生视图运行在同一进程内，直接通过该 token
-/// 取回采集结果即可，不经过任何序列化。
+/// 动作处理器与 Surface 处理器 / 原生视图运行在**同一个插件进程**里，直接通过
+/// 该 token 取回采集结果即可，不经过任何序列化。
 pub const REPORT_TOKEN_PARAM: &str = "report_token";
 
 /// 单槽快照：只保留最近一次采集结果。
@@ -209,7 +213,8 @@ impl Plugin for HostInfoPlugin {
             name: "主机信息".into(),
             author: "flick".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            kind: PluginKind::ExtRust,
+            // 进程外插件：Surface 由本进程自己的窗口渲染，宿主只收元数据。
+            kind: PluginKind::SubProcess,
             icon: None,
             keywords: vec![
                 "host".into(),
@@ -227,46 +232,68 @@ impl Plugin for HostInfoPlugin {
             settings: vec![],
             supported_os: vec![OperatingSystem::Linux],
             supported_architectures: vec![],
+            // 只读主机信息能力：实现也在本进程，宿主经 `PluginCall::RunCapability`
+            // 送进来执行（门禁在宿主那边做完才发）。
             capabilities: vec![system_report_descriptor()],
             capability_dependencies: vec![],
-            startup: flick_domain::PluginStartup::default(),
-            // 进程内插件：动作处理器就在本进程里，清单这一项不参与注册。
-            actions: vec![],
+            // 进程外插件：宿主启动时就拉起——能力调用方（内置探针）随时可能
+            // 来，不该等冷启动。
+            startup: flick_plugin::PluginStartup::Eager,
+            // 装进宿主时，宿主读的是随包分发的 `manifest.toml`（那份里有动作
+            // 与能力清单）；这里的 `actions()` 是本进程自己用的，两边说的必须
+            // 是同一件事。
+            actions: vec![host_info_descriptor(), ip_descriptor()],
         }
     }
 
     fn actions(&self) -> Vec<ActionSpec> {
-        vec![
-            ActionSpec {
-                remote: false,
-                descriptor: host_info_descriptor(),
-                handler: Arc::new(HostInfoHandler),
-            },
-            ActionSpec {
-                remote: false,
-                descriptor: ip_descriptor(),
-                handler: Arc::new(IpHandler),
-            },
-        ]
+        surface_actions()
     }
 
     fn capabilities(&self) -> Option<Vec<CapabilitySpec>> {
-        Some(vec![CapabilitySpec {
-            descriptor: system_report_descriptor(),
-            handler: Arc::new(SystemReportCapability),
-        }])
-    }
-
-    fn events(&self) -> Option<Arc<dyn PluginEvents>> {
-        Some(Arc::new(HostInfoEvents))
+        Some(capability_specs())
     }
 }
 
-/// 生命周期与变化通知。
+/// 本插件提供的动作：执行它们就是打开对应的 Surface。
+///
+/// 动作表跑在插件进程里，宿主调用时会经 IPC 送到这一侧执行（`Call`）。
+pub fn surface_actions() -> Vec<ActionSpec> {
+    vec![
+        ActionSpec::new(host_info_descriptor(), Arc::new(HostInfoHandler)),
+        ActionSpec::new(ip_descriptor(), Arc::new(IpHandler)),
+    ]
+}
+
+/// 本插件提供的能力处理器：完整采集一次主机信息，以 JSON 数据返回。
+///
+/// 与「主机信息」动作的区别是**不打开界面**，供其它插件（如内置探针）组合进
+/// 自己的输出。宿主经 `PluginCall::RunCapability` 送进来执行。
+pub fn capability_specs() -> Vec<CapabilitySpec> {
+    vec![CapabilitySpec {
+        descriptor: system_report_descriptor(),
+        handler: Arc::new(SystemReportCapability),
+    }]
+}
+
+/// 生命周期钩子（runner 的 `Plugin::with_lifecycle` 接上）。
 ///
 /// 主题**不在这里**：主题是界面的事，走 `NativeSurface::apply_theme` 那条路
 /// （宿主把 `SetTheme` 转给插件进程的 UI 线程，窗口自己换配色）。运行时只关心
 /// 「插件在不在」与「它的设置变了」。
+pub fn lifecycle() -> Arc<dyn PluginEvents> {
+    Arc::new(HostInfoEvents)
+}
+
+/// 把本插件的两张自绘 Surface 登记进注册表。
+///
+/// 只在插件进程里调用一次；宿主侧同名元数据由清单那一侧给出（`Hello`）。
+#[cfg(feature = "ui")]
+pub fn register_surface(registry: &mut flick_plugin_ui_gpui::NativeSurfaceRegistry) {
+    native::register(registry);
+}
+
+/// 生命周期与变化通知。
 pub struct HostInfoEvents;
 
 #[async_trait::async_trait]
@@ -315,6 +342,9 @@ mod tests {
     fn manifest_declares_namespaced_action_and_surface() {
         let manifest = HostInfoPlugin.manifest();
         assert_eq!(manifest.id, PLUGIN_ID);
+        // 进程外插件：形态与启动策略都钉死在清单里。
+        assert_eq!(manifest.kind, PluginKind::SubProcess);
+        assert_eq!(manifest.startup, flick_plugin::PluginStartup::Eager);
         let actions = HostInfoPlugin.actions();
         assert_eq!(actions.len(), 2);
         assert!(actions[0]
@@ -322,6 +352,18 @@ mod tests {
             .id
             .as_str()
             .starts_with(&format!("{PLUGIN_ID}.")));
+    }
+
+    #[test]
+    fn capability_is_declared_for_remote_callers() {
+        // 能力要留在清单里：宿主据此造远程调用的门禁与转发项。
+        let manifest = HostInfoPlugin.manifest();
+        assert_eq!(manifest.capabilities.len(), 1);
+        assert_eq!(
+            manifest.capabilities[0].id.as_str(),
+            SYSTEM_REPORT_CAPABILITY_ID
+        );
+        assert!(manifest.capabilities[0].plugin_callable);
     }
 
     #[test]

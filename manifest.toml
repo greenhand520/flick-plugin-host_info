@@ -1,0 +1,83 @@
+# 主机信息插件的清单。
+#
+# 宿主需要的东西都在这儿：身份、动作、能力、启动策略。界面的样子不写在这里——
+# 两张 Surface 由插件进程自己声明与绘制，宿主只在 `Hello` 里收下元数据。
+#
+# 装到 `<config>/plugins/sub_process/<插件 id>/` 下，与本文件同目录的还要有
+# 一个同名可执行文件。
+
+id = "flick.plugin.host_info"
+name = "主机信息"
+author = "flick"
+version = "0.1.0"
+
+# 进程外插件：生命周期完全由宿主控制，Surface 在插件自己的进程里渲染。
+kind = "SubProcess"
+
+keywords = ["host", "sys", "host_info", "sys_info"]
+
+# 装了就该能用：启动时拉起，而且能力调用方（内置探针）随时可能来，不该等
+# 冷启动。
+startup = "Eager"
+
+# 探针（/proc、/sys、DMI、网卡）目前只实现了 Linux；macOS / Windows 的
+# platform/ 是占位实现，不宣称支持。
+supported_os = ["Linux"]
+supported_architectures = []
+
+plugin_dependencies = []
+settings = []
+
+# 这个插件提供哪些动作，按 id 列出来。
+#
+# 进程外插件的实现在**插件自己的进程**里，宿主只能拿到这份清单，用户调用时经
+# `PluginCall::RunAction` 转发过来。不写在这里，宿主就不知道有这个动作可调
+# ——搜索框里搜不到，快捷键也绑不上。
+#
+# 两个动作 id 都沿用进程内时代的 id：快捷键绑在动作 id 上，改名会让老用户的
+# 绑定变成查无此项。
+[[actions]]
+id = "flick.plugin.host_info.info"
+title = "系统信息"
+keywords = ["sys", "cpu", "gpu", "info", "about"]
+concurrency = "Parallel"
+visibility = "Public"
+version = "1.0.0"
+# 搜索阶段不调它：它只负责开窗，不是一条可以直接给搜索框的候选内容。
+search_invocable = false
+# 不接受搜索框里的文本：点开是打开那扇窗，把查询词喂进去没有意义。
+input_matchers = []
+
+[[actions]]
+id = "flick.plugin.host_info.ip"
+title = "IP信息"
+keywords = ["ip", "网络", "网卡"]
+concurrency = "Parallel"
+visibility = "Public"
+version = "1.0.0"
+search_invocable = false
+input_matchers = []
+
+# 这个插件提供哪些能力：其它插件（如内置探针）按 id 调用，宿主做完门禁
+# （依赖声明、主版本、`plugin_callable`）后经 `PluginCall::RunCapability`
+# 转发到插件进程执行。
+#
+# `plugin_callable = true` 表示允许其它插件调用；输入为空（采集结果取决于
+# 运行环境而非调用方，允许传参只会诱导调用方以为能定制字段）。
+[[capabilities]]
+id = "com.flick.host_info.system_report"
+title = "主机信息快照"
+description = "采集一次主机软硬件与网络信息，以 JSON 数据返回，不打开界面。"
+plugin_callable = true
+version = { major = 1 }
+input_schema = { fields = [] }
+
+# 表要放最后：TOML 里 `[profile]` 之后的所有键都归它，写到这儿上面的字段
+# 就会被吃进 `profile` 里。
+[profile]
+description = "以自绘原生界面展示主机软硬件与网络 IP 信息，支持暗色 / 亮色主题切换。"
+categories = ["System"]
+tags = ["host", "system", "hardware", "ip"]
+languages = []
+# 本地探针为主，但公网 / 海外出口 IP 要问外部服务（platform/linux/ip.rs）。
+execution = "Hybrid"

@@ -61,9 +61,9 @@ struct Palette {
 
 impl Palette {
     /// 从宿主完整主题快照生成语义色板。
-    fn from_snapshot(snapshot: &flick_domain::theme::ThemeSnapshot) -> Self {
+    fn from_snapshot(snapshot: &flick_plugin::theme::ThemeSnapshot) -> Self {
         let palette = snapshot.palette();
-        let color = |value: flick_domain::theme::ThemeColor| (value.r, value.g, value.b, value.a);
+        let color = |value: flick_plugin::theme::ThemeColor| (value.r, value.g, value.b, value.a);
         Self {
             bg: color(palette.panel_bg),
             card: color(palette.surface),
@@ -1055,45 +1055,43 @@ impl NativeSurfaceFactory for IpFactory {
     }
 }
 
-/// 向宿主注册本插件的原生视图工厂及其元数据。
-pub fn native_factories() -> Vec<(
-    String,
-    String,
-    flick_domain::NativeSurfaceMeta,
-    Arc<dyn NativeSurfaceFactory>,
-)> {
-    vec![
-        (
-            PLUGIN_ID.to_string(),
-            SURFACE_ID.to_string(),
-            flick_domain::NativeSurfaceMeta {
-                title: "系统信息".into(),
-                kind: flick_domain::SurfaceKind::Panel,
-                placement: flick_domain::SurfacePlacement::BelowSearchBox,
-                needs_search: false,
-                search_placeholder: None,
-                geometry: None,
-                settings_surface: false,
-                footer: false,
-            },
-            Arc::new(HostInfoFactory),
-        ),
-        (
-            PLUGIN_ID.to_string(),
-            IP_SURFACE_ID.to_string(),
-            flick_domain::NativeSurfaceMeta {
-                title: "IP 信息".into(),
-                kind: flick_domain::SurfaceKind::Panel,
-                placement: flick_domain::SurfacePlacement::BelowSearchBox,
-                needs_search: false,
-                search_placeholder: None,
-                geometry: Some(flick_domain::SurfacePosition::sized(800.0, 590.0)),
-                settings_surface: false,
-                footer: false,
-            },
-            Arc::new(IpFactory),
-        ),
-    ]
+/// 把本插件的两张自绘 Surface 登记进注册表。
+///
+/// 只在插件进程里调用一次（`register_surface` 转过来）；宿主那边只有元数据，
+/// 由 `Hello` 随身带上，宿主靠它把 `<插件>/<Surface>` 解析成可打开的条目。
+pub fn register(registry: &mut flick_plugin_ui_gpui::NativeSurfaceRegistry) {
+    flick_plugin_ui_gpui::register_factory(
+        registry,
+        PLUGIN_ID,
+        SURFACE_ID,
+        flick_plugin::NativeSurfaceMeta {
+            title: "系统信息".into(),
+            kind: flick_plugin::SurfaceKind::Panel,
+            placement: flick_plugin::SurfacePlacement::BelowSearchBox,
+            needs_search: false,
+            search_placeholder: None,
+            geometry: None,
+            settings_surface: false,
+            footer: false,
+        },
+        Arc::new(HostInfoFactory),
+    );
+    flick_plugin_ui_gpui::register_factory(
+        registry,
+        PLUGIN_ID,
+        IP_SURFACE_ID,
+        flick_plugin::NativeSurfaceMeta {
+            title: "IP 信息".into(),
+            kind: flick_plugin::SurfaceKind::Panel,
+            placement: flick_plugin::SurfacePlacement::BelowSearchBox,
+            needs_search: false,
+            search_placeholder: None,
+            geometry: Some(flick_plugin::SurfacePosition::sized(800.0, 590.0)),
+            settings_surface: false,
+            footer: false,
+        },
+        Arc::new(IpFactory),
+    );
 }
 
 #[cfg(test)]
@@ -1110,7 +1108,7 @@ mod nav_visibility_tests {
 
     #[test]
     fn palette_maps_snapshot_semantic_colors() {
-        let snapshot = flick_domain::theme::ThemeSnapshot::builtin(flick_domain::ThemeMode::Dark);
+        let snapshot = flick_plugin::theme::ThemeSnapshot::builtin(flick_plugin::ThemeMode::Dark);
         let palette = super::Palette::from_snapshot(&snapshot);
         assert_eq!(palette.bg, (28, 28, 31, 255));
         assert_eq!(palette.card, (46, 46, 50, 255));
